@@ -111,28 +111,48 @@ def simulator(topic):
 def check_host():
     from main import MainWindow
 
-    w = MainWindow()
-    w.show()
-    try:
-        for index, topic in enumerate(("medical", "robot")):
-            with simulator(topic):
-                w.topic_combo.setCurrentIndex(index)
-                w.btn_connect.click()
-                wait_for(lambda: w.is_connected, "connect")
-                w.btn_test_cmd.click()
-                wait_for(lambda: any(r[2] == topic and r[3] == 10 for r in w.db.fetch_recent()),
-                         "frame 10")
-                if index:
-                    assert "0.0°, 0.0°, 0.0°" not in w.lbl_kpi.text()
-                    w.btn_estop.click()
-                    wait_for(lambda: "急停锁定" in w.lbl_kpi.text(), "estop")
-                w.btn_query_db.click()
-                assert f"课题={topic} | 帧号=10" in w.log_text.toPlainText()
-                w.btn_connect.click()
-                wait_for(lambda: not w.is_connected, "disconnect")
-    finally:
-        w.close()
-    assert not w.net_thread.isRunning()
+    with simulator("medical"), simulator("robot"):
+        w = MainWindow()
+        w.show()
+        try:
+            assert w.pages.currentIndex() == 2
+            wait_for(lambda: w.connected == [True, True], "dual connection")
+            w.navigate(0)
+            assert w.pages.currentIndex() == 0
+            wait_for(w.set_rate.isEnabled, "rate control")
+            w.rate.setValue(15)
+            w.set_rate.click()
+            wait_for(lambda: {r[2] for r in w.db.fetch_recent(10) if r[3] == 10}
+                     == {"medical", "robot"}, "frame 10 from both simulators")
+
+            w.navigate(1)
+            assert w.pages.currentIndex() == 1
+            goal = (35, -20, 45)
+            for i, angle in enumerate(goal):
+                w.targets[i][1].setValue(angle)
+            w.grip.setCurrentIndex(1)
+            wait_for(w.apply.isEnabled, "manual motion control")
+            w.apply.click()
+            wait_for(lambda: w.closed and all(abs(w.current[i] - angle) <= 1
+                     for i, angle in enumerate(goal)), "joint and gripper feedback")
+            w.stop.click()
+            wait_for(lambda: w.frames["robot"]["estop"], "estop feedback")
+            wait_for(w.reset.isEnabled, "reset control")
+            w.reset.click()
+            wait_for(lambda: not w.locked and not w.frames["robot"]["estop"]
+                     and not w.closed and all(abs(a) <= 0.1 for a in w.current),
+                     "reset and return to zero")
+
+            w.navigate(2)
+            assert w.pages.currentIndex() == 2
+            wait_for(w.play.isEnabled, "manual scene control")
+            w.play.click()
+            wait_for(lambda: w.started is not None, "scene start")
+            w.cancel.click()
+            wait_for(lambda: w.started is None, "scene cancellation")
+        finally:
+            w.close()
+        assert not w.isVisible()
     print("A + B / TCP / SQLite / shutdown OK")
 
 

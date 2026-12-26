@@ -6,6 +6,7 @@ SQLite 嵌入式本地数据库封装模块
 """
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 
 
@@ -16,7 +17,7 @@ class DatabaseManager:
 
     def init_db(self):
         """初始化数据表（若不存在则自动创建）"""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path, timeout=0.1)) as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
@@ -35,7 +36,7 @@ class DatabaseManager:
     def insert_record(self, topic: str, seq: int, summary: str, raw_json: str):
         """插入一条采集记录"""
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path, timeout=0.1)) as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
@@ -48,7 +49,7 @@ class DatabaseManager:
 
     def fetch_recent(self, limit: int = 30) -> list[tuple]:
         """查询最近 N 条历史记录"""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path, timeout=0.1)) as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """

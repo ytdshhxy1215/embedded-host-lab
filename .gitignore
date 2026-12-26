@@ -19,3 +19,4 @@ __pycache__/
 .DS_Store
 /ICU-404.html
 /ICU-404-*.json
+/prototype/prompt_log.md

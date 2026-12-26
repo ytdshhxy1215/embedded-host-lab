@@ -124,7 +124,7 @@ class Trace(W.QWidget):
         write(p, gap, 20, ["ECG   II", "PLETH", "TEMP"][i], 15, color, NUM, True)
         write(p, gap+70, 20, ["心电  ·  II 导联", "脉搏波  ·  示意", "体温趋势  ·  示意"][i], 13, color)
         if i == 0:
-            write(p, end-151, 20, "25 mm/s       10 mm/mV", 13, SUB, NUM)
+            write(p, end-151, 20, "6 s / 屏     ·     合成示意", 13, SUB, NUM)
         elif i == 1:
             write(p, end-56, 20, "6 s / 屏", 13, SUB)
         else:
@@ -200,11 +200,92 @@ class Trace(W.QWidget):
 
 class WardIllustration(W.QWidget):
     shot = 0
+    seconds = None
+    vitals = (78, 98, 36.7)
+    ecg_points = None
+    hover = -1
+    selected = C.pyqtSignal(int)
+    screen = C.QRectF(-35, 27, 216, 130)
+    joint = C.QRectF(276, 4, 194, 135)
+
+    def __init__(self):
+        super().__init__()
+        self.setMouseTracking(True)
+        self.setAccessibleName("病房。点击监护仪或机械臂打开详情。")
+
+    def scale_factor(self):
+        return min(self.width()/788, self.height()/280)
+
+    def locate(self, pos):
+        point = ((pos - C.QPointF(self.width()/2, self.height()/2))
+                 / self.scale_factor() + C.QPointF(350,140))
+        if self.screen.contains(point):
+            return 0
+        if self.joint.contains(point):
+            return 1
+        return -1
+
+    def mouseMoveEvent(self, event):
+        self.hover = self.locate(event.position())
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self.hover >= 0 else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def leaveEvent(self, event):
+        self.hover = -1
+        self.update()
+
+    def mousePressEvent(self, event):
+        target = self.locate(event.position())
+        if event.button() == Qt.MouseButton.LeftButton and target >= 0:
+            self.selected.emit(target)
+
+    def draw_monitor(self, p):
+        p.save()
+        p.translate(self.screen.topLeft())
+        hr, oxygen, temp = self.vitals or (None,None,None)
+        high, low = hr is not None and hr>115, oxygen is not None and oxygen<93
+        red = "#ff6671"
+        border = "#91edf9" if self.hover == 0 else red if high or low else "#789fb4"
+        p.setPen(G.QPen(G.QColor(border), 2))
+        p.setBrush(G.QColor("#162e40"))
+        p.drawRoundedRect(C.QRectF(0,0,216,130), 7,7)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(G.QColor("#030d16"))
+        p.drawRoundedRect(C.QRectF(4,4,208,122), 5,5)
+        p.fillRect(C.QRectF(5,5,206,17),G.QColor("#582536" if high or low else "#142c40"))
+        write(p, 11, 17, "06  /  "+("超限" if high or low else "床旁监护" if hr else "已断开"),9,INK,bold=True)
+        write(p, 150, 17, "点击放大  ↗", 9, "#9edff0", bold=True)
+        col = red if high else GREEN
+        write(p, 11, 34, "ECG   II", 8,col,NUM,True)
+        write(p, 146, 34, "HR     bpm",8,col,NUM,True)
+        if hr:
+            data = self.ecg_points
+            if data is None:
+                data = [Trace.ecg((x/325*hr/20)%1) for x in range(326)]
+            wave = G.QPainterPath()
+            p.setClipRect(C.QRectF(9,35,132,39))
+            for i, v in enumerate(data):
+                x = 10 + 129*i/max(len(data)-1,1)
+                y = 62 - v*25
+                if i: wave.lineTo(x,y)
+                else: wave.moveTo(x,y)
+            p.setPen(G.QPen(G.QColor(col),1.05))
+            p.drawPath(wave)
+            p.setClipping(False)
+        write(p, 145, 66, str(hr) if hr else "—", 31, col, NUM, True)
+        p.fillRect(C.QRectF(10,75,195,.65),G.QColor("#2a4250"))
+        p.fillRect(C.QRectF(102,81,.65,39),G.QColor("#2a4250"))
+        for x,tag,value,c in [(12,"SpO₂   %",str(oxygen) if hr else "—",red if low else CYAN),
+                              (113,"TEMP   °C",f"{temp:.1f}" if hr else "—",GOLD)]:
+            write(p,x,88,tag,9,c,NUM,True)
+            write(p,x,118,value,28,c,NUM,True)
+        p.restore()
+
     def paintEvent(self, event):
         p = G.QPainter(self)
         p.setRenderHint(G.QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), G.QColor("#102334"))
-        s = min(self.width()/700, self.height()/264)
+        s = self.scale_factor()
         p.translate(self.width()/2, self.height()/2)
         p.scale(s,s)
         p.translate(-350,-140)
@@ -290,37 +371,34 @@ class WardIllustration(W.QWidget):
         # Monitor
         rect(66,116,11,44,"658b9d")
         rect(49,156,46,4,"93adba",2)
-        rect(15,47,114,86,"0b1c2a",7,"86a5b3",2)
-        rect(20,52,104,69,"061621",4)
-        for y,c in ((65,"51ebba"),(87,"5adcff"),(108,"edc07b")):
-            for x in (24,57):
-                if y==65:
-                    line(c,1.6,(x,y),(x+6,y),(x+9,y-3),(x+12,y+3),(x+15,y-10),(x+18,y+6),(x+21,y),(x+25,y-2),(x+29,y),(x+33,y))
-                else:
-                    line(c,1.6,(x,y+3),(x+7,y+4,x+7,y-8,x+13,y-6),(x+21,y-4,x+19,y+4,x+33,y+3))
-            for j in range(4): rect(97+j*5,y-4,3,8,c if j<3 else "314b54",1)
-        dot(119,127,2,"56eaba")
-        for x in range(25,68,7): rect(x,125,4,3,"547486",1)
         line("102b3b",3,(115,133),(120,205,189,218,286,157))
         # Overhead arm
         steel=grad(28,97,"d3e6ec","87a9ba","60859c")
         rect(383,-12,70,35,"445e73",6)
         rect(392,17,52,15,"9dbac8",4)
         rect(402,27,31,24,"203b51",4)
-        line("142d41",7,(423,40),(408,86,369,43,346,54),(328,61,332,100,315,107))
-        for a,b in (((418,51),(358,41)),((358,41),(323,88))):
-            for c,t in (("142f44",24),("7597ab",20),("bdd3dd",14)):
-                line(c,t,a,b)
+        t = self.seconds if self.seconds is not None else (0,6,8.7)[self.shot]
+        def smooth(t):
+            u = max(0.,min(1.,t))
+            return u*u*(3-2*u)
+        reach = smooth((t-3)/1.4)
+        lift = smooth((t-4.4)/2)
+        fly = smooth((t-7.15)/1.65)
+        swing = smooth((t-6.5)/1.2)
+        x2, y2 = 323+6*reach + 83*swing, 88+12*reach-50*lift
+        x1, y1 = 358-18*reach+33*swing,41+12*reach-18*lift
+        line("142d41",7,(423,40),(408,86,369,43,x1,y1),(328,61,332,100,x2,y2))
+        for a,b in (((418,51),(x1,y1)),((x1,y1),(x2,y2))):
+            for c,thick in (("142f44",24),("7597ab",20),("bdd3dd",14)):
+                line(c,thick,a,b)
             line("486c82",3,a,b)
-        for x,y,r in ((418,51,17),(358,41,15),(323,88,12)):
+        for x,y,r in ((418,51,17),(x1,y1,15),(x2,y2,12)):
             dot(x,y,r,"b4cbd6","153147",2)
             dot(x,y,r*.69,"28475c")
             dot(x,y,r*.4,"486b80","61d9d8",2)
         p.save()
-        p.translate(323,88)
-        if self.shot == 1:
-            p.scale(.8,.64)
-        p.rotate(0 if self.shot == 1 else 27)
+        p.translate(x2,y2)
+        p.rotate(27*(1-reach)-32*swing)
         rect(-8,10,16,10,"16394b")
         rect(-14,17,28,17,"b7cdd6",5)
         rect(-12,30,24,7,"1e4053",2)
@@ -329,7 +407,7 @@ class WardIllustration(W.QWidget):
             line("87b2c4",4,(i*10,37),(i*13,44),(i*9,50))
         p.restore()
         # Infusion stand
-        for x in (161,573):
+        for x in (204,573):
             rect(x-2,53,4,179,"799baa",2)
             line("97b7c6",3,(x-18,61),(x-18,54),(x+17,54),(x+17,61))
             line("658a9d",5,(x-17,234),(x,226),(x+17,234))
@@ -366,13 +444,11 @@ class WardIllustration(W.QWidget):
         path("aac8d6",(185,172),(174,162,192,128,207,129),(228,130),(245,170),(237,175))
         path("deeeef",(185,164),(186,146,192,127,204,132),(225,146),(241,174),(210,172))
         p.save()
-        if self.shot == 1:
-            p.translate(-10,-29)
-            p.rotate(-1)
-        elif self.shot == 2:
-            p.translate(420,38)
-            p.scale(.53,.53)
-            p.rotate(-12)
+        p.translate(329 + 106*swing + 215*fly, 156 - 50*lift - 18*swing - 16*sin(fly*3.14))
+        p.scale(1-.59*fly,1-.59*fly)
+        p.rotate(-6*lift - 10*fly)
+        p.translate(-329,-156)
+        if fly:
             for y in (146,166,186):
                 line("b7e9ef",3,(-5,y),(181,y))
         path("cf977e",(209,157),(211,146,217,140,228,141),(235,143),(241,139),(242,145),(249,149),(248,155),(268,157),(263,171),(222,170))
@@ -382,7 +458,7 @@ class WardIllustration(W.QWidget):
         line("624943",1.5,(225,147),(229,148))
         line("5c98a4",2,(206,153),(237,148))
         path("a2dce1",(234,141),(240,135,252,142,252,149),(245,155),(236,148),stroke="4996a6",w=1.5)
-        if self.shot == 0:
+        if lift < .05:
             line("78cdce",4,(247,141),(237,116,177,128,163,148))
         # Bed linen
         path(grad(144,56,"d7eced","8dbbc9","557e96"),(236,177),(248,149,274,139,303,147),(342,157,382,151,405,154),(451,161,470,163,490,153),(506,147,524,164,525,179),(527,193),(249,193))
@@ -399,8 +475,11 @@ class WardIllustration(W.QWidget):
             rect(x+8,179,97,9,"35566b",4)
             rect(x+11,191,26,4,"258593",2)
             for i in (91,98,105): dot(x+i,193,2,"54768a")
+        self.draw_monitor(p)
+        if t < 3:
+            rect(364,85,101,20,"132b40",5,"87e1f6" if self.hover==1 else "518698",1)
+            write(p,373,99,"机械臂设置   ↗",10,"#b5eeff",bold=True)
         p.end()
-
 
 
 class ExteriorIllustration(W.QWidget):
@@ -678,7 +757,8 @@ class MainWindow(W.QMainWindow):
         self.setWindowTitle("ICU-404    /    重症监护工作站    ·    教学仿真")
         self.setWindowIcon(symbol("pulse", CYAN))
         self.setStyleSheet(STYLE)
-        self.resize(1440, 900)
+        space = W.QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1440,space.width()-40),min(900,space.height()-75))
         self.connected = [True, True]
         self.locked = False
         self.current = [15, -20, 35]
@@ -707,36 +787,42 @@ class MainWindow(W.QMainWindow):
         root.addWidget(self.pages, 1)
         root.addWidget(self.connections())
         self.setMinimumSize(960, 590)
-        self.tabs.idClicked.connect(self.pages.setCurrentIndex)
+        self.ward.selected.connect(self.navigate)
+        self.pages.currentChanged.connect(self.show_title)
+        for key, index in (("Escape",2), ("Alt+1",0), ("Alt+2",1)):
+            shortcut = G.QShortcut(G.QKeySequence(key), self)
+            shortcut.activated.connect(lambda i=index: self.navigate(i))
+        self.navigate(2)
+
+    def show_title(self, index):
+        self.section.setText(["监护仪", "机械臂设置与检测", "06 床   /   重症监护室"][index])
+        self.back.setVisible(index != 2)
+
+    def navigate(self, index):
+        self.pages.setCurrentIndex(index)
+        self.show_title(index)
 
     def header(self):
-        header, row = box(False, "bar", 0, 9)
-        row.setContentsMargins(18, 0, 18, 0)
-        row.addWidget(glyph("pulse", 35, "#55edcd"))
+        header, row = box(False, "bar", 0, 12)
+        row.setContentsMargins(18, 9, 18, 9)
+        row.addWidget(glyph("pulse", 34, "#55edcd"))
         row.addWidget(label("ICU-404", 21, "#f2fbff", True, NUM))
-        row.addSpacing(15)
-        self.tabs = W.QButtonGroup(self)
-        for i, (icon,title) in enumerate([("screen","监护仪"),("arm","机械臂"),("bed","演出")]):
-            tab = btn("  " + title)
-            tab.setObjectName("navigation")
-            tab.setIcon(symbol(icon,"#95d6ee"))
-            tab.setIconSize(C.QSize(21,21))
-            tab.setFixedHeight(56)
-            tab.setCheckable(True)
-            tab.setChecked(i==0)
-            tab.setShortcut("Alt+"+str(i+1))
-            tab.setToolTip(f"切换至{title}   Alt+{i+1}")
-            self.tabs.addButton(tab,i)
-            row.addWidget(tab)
-        self.home, self.robot_tab, self.stage_tab = self.tabs.buttons()
+        self.back = btn("←   返回病房",lambda:self.navigate(2))
+        self.back.setToolTip("返回演出主画面  Esc")
+        row.addWidget(self.back)
+        self.section = label("",16, INK, True)
+        row.addWidget(self.section)
         row.addStretch()
         self.banner = label("")
         row.addWidget(self.banner)
-        row.addSpacing(5)
-        row.addWidget(label("教学仿真  /  静态样例", 13, "#afc6d7"))
         row.addSpacing(6)
-        row.addWidget(label("14:26:08", 21, INK, True, "Consolas"))
+        self.mode = label("教学仿真  /  静态样例", 13, "#afc6d7")
+        row.addWidget(self.mode)
+        self.clock = label("14:26:08", 21, INK, True, "Consolas")
+        row.addWidget(self.clock)
         return header
+
+    trace_class = Trace
 
     def monitor(self):
         page, stack = box(True,"base",12,10)
@@ -752,7 +838,7 @@ class MainWindow(W.QMainWindow):
         self.rate.setValue(10)
         self.rate.setSuffix(" Hz")
         self.rate.setAccessibleName("采样率")
-        self.rate.setFixedWidth(88)
+        self.rate.setFixedWidth(96)
         row.addWidget(self.rate)
         self.set_rate = btn("应用", self.apply_rate)
         row.addWidget(self.set_rate)
@@ -770,7 +856,7 @@ class MainWindow(W.QMainWindow):
         for i, weight in enumerate([12,11,9]):
             if i:
                 vital.addWidget(rule())
-            self.channels.append(Trace(i))
+            self.channels.append(self.trace_class(i))
             vital.addWidget(self.channels[-1], weight)
         stack.addWidget(panel,1)
         info, line = box(False, "panel", 9, 12)
@@ -823,7 +909,7 @@ class MainWindow(W.QMainWindow):
             axis = f"J{i+1}"
             grid.addWidget(label(axis, 15, INK, True, NUM), i+1,0, Qt.AlignmentFlag.AlignCenter)
             self.actual.append(label("", 16, "#91ddfb", True, "Consolas"))
-            self.actual[i].setMinimumWidth(53)
+            self.actual[i].setMinimumWidth(72)
             grid.addWidget(self.actual[i], i+1,1, Qt.AlignmentFlag.AlignCenter)
             slider = W.QSlider(Qt.Orientation.Horizontal)
             angle = W.QSpinBox()
@@ -859,11 +945,13 @@ class MainWindow(W.QMainWindow):
         row.addWidget(self.grip_feedback)
         layout.addWidget(info)
         pose, row = box()
+        self.imu = []
         for title, value in [("俯仰角", "+1.2°"), ("横滚角", "−0.8°")]:
             cell, axis = box(False, "tile", 9)
             axis.addWidget(label(title, 13, SUB))
             axis.addStretch()
-            axis.addWidget(label(value, 18, INK, True, "Consolas"))
+            self.imu.append(label(value, 18, INK, True, 'Consolas'))
+            axis.addWidget(self.imu[-1])
             row.addWidget(cell,1)
         layout.addWidget(pose)
         self.bars = []
@@ -881,7 +969,10 @@ class MainWindow(W.QMainWindow):
             layout.addWidget(force)
         layout.addStretch(1)
         layout.addWidget(rule())
-        layout.addWidget(label("调整目标后点击应用，仅更改本地样例。",13,SUB))
+        self.robot_note = label("调整目标后点击应用，仅更改本地样例。",13,SUB)
+        self.robot_note.setWordWrap(True)
+        self.robot_note.setMinimumHeight(30)
+        layout.addWidget(self.robot_note)
         line.addWidget(right, 4)
         return page
 
@@ -890,8 +981,8 @@ class MainWindow(W.QMainWindow):
         top, row = box(False, gap=10)
         row.setContentsMargins(8, 0, 7, 0)
         row.addWidget(glyph("bed"))
-        row.addWidget(label("06 床    /    病房演出",17,INK,True))
-        row.addWidget(label("静态分镜",13,SUB))
+        self.instruction = label("点击监护仪放大读数，点击机械臂进入设置",14,INK)
+        row.addWidget(self.instruction)
         row.addStretch()
         self.arm_state = label("", 13, SUB)
         row.addWidget(self.arm_state)
@@ -901,9 +992,10 @@ class MainWindow(W.QMainWindow):
         row.addWidget(self.enable)
         row.addWidget(self.cancel)
         layout.addWidget(top)
+        self.stage_tools = row
         self.story = W.QStackedWidget()
         self.ward = WardIllustration()
-        self.outdoor = ExteriorIllustration()
+        self.outdoor = self.create_outdoor()
         self.story.addWidget(self.ward)
         self.story.addWidget(self.outdoor)
         self.story.setMinimumHeight(210)
@@ -917,9 +1009,11 @@ class MainWindow(W.QMainWindow):
             self.shots.addButton(key,i)
             buttons.addWidget(key,1)
         self.shots.idClicked.connect(self.set_shot)
+        self.timeline = timeline
         layout.addWidget(timeline)
         stats, row = box(False, "panel", 13, 12)
         self.caption = label("接收生命体征，机械臂待机。",15)
+        self.caption.setWordWrap(True)
         row.addWidget(self.caption, 1)
         row.addWidget(label("60 s 内异常", 13, SUB))
         self.episodes = label("0 / 3",16,INK,True,NUM)
@@ -930,6 +1024,9 @@ class MainWindow(W.QMainWindow):
         row.addWidget(self.duration)
         layout.addWidget(stats)
         return page
+
+    def create_outdoor(self):
+        return ExteriorIllustration()
 
     def set_shot(self,i):
         self.story.setCurrentIndex(int(i >= 3))
@@ -985,6 +1082,7 @@ class MainWindow(W.QMainWindow):
         if self.locked or not self.connected[1]:
             return
         self.enable.setChecked(False)
+        self.set_shot(0)
         self.current = [angle.value() for _,angle in self.targets]
         self.closed = bool(self.grip.currentIndex())
         self.record("控制", "已应用三轴与夹爪样例")
@@ -1071,6 +1169,8 @@ class MainWindow(W.QMainWindow):
         self.arm.setEnabled(b)
         self.preview_pose()
         self.grip_feedback.setText(("夹爪闭合" if self.closed else "夹爪张开") if b else "反馈中断")
+        for key,v in zip(self.imu,["+1.2°","−0.8°"]):
+            key.setText(v if b else "—")
         for i,(bar,val) in enumerate(self.bars):
             reading = ([4.18,4.25,4.11] if self.closed else [.16,.21,.14])[i]
             bar.setRange(0,500 if self.closed else 50)
@@ -1090,6 +1190,8 @@ class MainWindow(W.QMainWindow):
         self.episodes.setText("1 / 3" if alert else "0 / 3")
         self.duration.setText("2.4 / 3.0 s" if alert else "0.0 / 3.0 s")
         self.latest.setText("   ·   ".join(self.samples[0]))
+        self.ward.vitals = ((126,91,38.1) if alert else (78,98,36.7)) if a else None
+        self.ward.update()
 
     def show_history(self):
         dialog = W.QDialog(self)
