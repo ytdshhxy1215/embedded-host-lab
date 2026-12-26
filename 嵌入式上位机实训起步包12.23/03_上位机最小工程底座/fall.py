@@ -63,10 +63,12 @@ class FallView(W.QWidget):
         self.setAttribute(C.Qt.WidgetAttribute.WA_OpaquePaintEvent)
 
     def set_time(self, seconds: float):
+        # 外景只接收从切镜起算的九秒时间。update 请求重绘，具体图形由 paintEvent 生成。
         self._time = max(0., min(9., seconds))
         self.update()
 
     def _tile(self, layer, variant):
+        # 按景深和外观缓存楼层图块。同样的窗户可以重复平移，避免每帧重画全部细节。
         key = (layer, variant)
         if key in self._tiles:
             return self._tiles[key]
@@ -125,13 +127,14 @@ class FallView(W.QWidget):
     def _city(self, a, span, remaining):
         p = a.p
         a.box(-span,0,2*span,400,a.grad(0,400,'112b45','54859b','9acacb'))
-        # Each wall reaches the same ground plane at the end of the camera move.
+        # 不同景深的墙面使用各自的地面基线。
         for layer, (size, ratio, base, gap) in enumerate(((66,.14,247,-128),(110,.42,270,93),(180,1.,304,182))):
             for sign in (-1,1):
                 if layer == 0 and sign == 1:
                     continue
                 p.save()
                 p.scale(-sign,1)
+                # 剩余距离递减时楼层向上移动，近楼移动快、远楼移动慢，形成视差。
                 y = base+remaining*ratio
                 first = max(0, floor((y-400)/size))
                 for i in range(first, int(y/size)+1):
@@ -194,10 +197,11 @@ class FallView(W.QWidget):
         skin='ffcca0'
         panic=1-relief
         wave=sin(13*t)*panic
-        # Jointed sleeves and trouser legs
+        # 按关节分段绘制衣袖与裤腿。
         for d in (-1,1):
             p.save()
             p.scale(d,1)
+            # 左右肢体使用错开的相位。先算膝、肘，再定位脚和手，落垫后动作幅度逐渐减小。
             phase=t*12+d*1.45
             knee=(41+9*sin(phase)*panic,44+panic*(21*cos(phase)-8))
             foot=(knee[0]+34+7*sin(phase+1)*panic,
@@ -278,8 +282,9 @@ class FallView(W.QWidget):
         p.translate(self.width()/2,0)
         p.scale(scale,scale)
         t=self._time
-        # The final braking curve matches both position and velocity at six seconds.
+        # 第六秒切换曲线时，剩余距离和速度均连续。
         u=max(0.,min(1.,(t-6)/1.5))
+        # 外景前六秒加速，接着用 1.5 秒减速到垫面。这里用绘图单位表现漫画运动。
         remaining=540+2520-120*t-50*t*t if t<6 else 540*(1-u)**2
         self._city(a,span,remaining)
         impact=t-7.5
@@ -304,6 +309,7 @@ class FallView(W.QWidget):
         p.restore()
         p.save()
         person_scale=min(1.14,span/141)
+        # 人物以画面中央为基准。触垫前后只叠加落垫偏移、压缩和反弹，楼房承担主要位移。
         p.translate(0,200+(95-56*person_scale)*_smooth(u)+squash-bounce)
         p.scale(person_scale,person_scale)
         p.rotate((9*sin(3*t)+3*sin(7*t))*(1-relief))

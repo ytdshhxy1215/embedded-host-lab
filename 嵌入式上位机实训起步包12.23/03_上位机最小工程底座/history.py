@@ -49,6 +49,7 @@ class History(W.QDialog):
         self.table.setRowCount(0)
         self.raw.clear()
         self.detail_token = None
+        # 每次查询生成一个独立标记。快速切换来源时，迟到的旧结果不能覆盖当前页。
         self.page_token = object()
         self.db.page(self.page_token, self.source.currentData(), before)
 
@@ -56,9 +57,11 @@ class History(W.QDialog):
         if index >= 0:
             self.detail_token = object()
             self.raw.clear()
+            # 列表只展示摘要，选中后才向数据库请求该条样本原文或演出快照。
             self.db.detail(self.detail_token, self.rows[index][0], self.events)
 
     def receive(self, token, rows, error):
+        # 分页结果与选中行详情各自核对标记。只有当前请求的结果可以更新对应控件。
         if token is self.page_token:
             self.rows = rows[:10]
             self.status.setText(error or (f"本页 {len(self.rows)} 条" if rows else "暂无记录"))

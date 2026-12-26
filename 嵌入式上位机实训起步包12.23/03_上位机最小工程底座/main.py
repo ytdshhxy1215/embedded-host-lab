@@ -42,6 +42,7 @@ class LiveTrace(Trace):
         self.plot.getAxis("left").setWidth(36)
         self.plot.getAxis("left").setTextPen(SUB)
         self.plot.setYRange(*((-.4,1.2),(87,100),(36,38.5))[channel],padding=0)
+        # 每个通道只建一条曲线，后续刷新复用同一个对象。
         self.curve = self.plot.plot(pen=pg.mkPen((GREEN,CYAN,GOLD)[channel],width=1.7))
         self.layout_plot = W.QVBoxLayout(self)
         self.layout_plot.addWidget(self.plot)
@@ -57,6 +58,7 @@ class LiveTrace(Trace):
     def redraw(self, samples, online):
         self.series = samples
         self.online = online
+        # 以最近样本的接收时间判断是否需要重绘，避免定时器重复绘制同一批数据。
         mark = samples[-1][0] if samples and online else None
         if mark == self.last_point:
             return
@@ -64,9 +66,11 @@ class LiveTrace(Trace):
         self.plot.setVisible(bool(online))
         if samples and online:
             key = ("ecg","spo2","temp")[self.channel]
+            # 最新点在横轴 0 秒，较早的点为负数。调频后仍按真实接收间隔画横轴。
             x = np.array([t-mark for t,_ in samples])
             y = np.array([f[key] for _,f in samples],dtype=float)
             ids = [f["seq"] for _,f in samples]
+            # 只有序号相邻的两个点才连线。漏掉中间帧时留出断口，避免画出虚假的连续变化。
             connected = np.r_[np.diff(ids)==1,False].astype(np.int32)
             self.curve.setData(x,y,connect=connected)
             self.plot.setXRange(min(-.01,x[0]),0,padding=0)
@@ -113,11 +117,13 @@ class LiveTrace(Trace):
 
 
 class MainWindow(Prototype):
+    # 父类负责搭建静态布局，创建三条监护通道时通过这个类属性换成实时曲线。
     trace_class = LiveTrace
 
     def __init__(self):
         self.frames = {}
         self.states = ["disconnected","disconnected"]
+        # 保留最近 100 个 (接收时刻, A 帧) 对。满后自动挤掉最旧样本，50 Hz 下约覆盖两秒。
         self.series = deque(maxlen=100)
         self.detector = Monitor()
         self.started = self.candidate = None
@@ -150,6 +156,7 @@ class MainWindow(Prototype):
         if not self.fx.available:
             self.mute.setText("仅视觉提示")
             self.mute.setEnabled(False)
+        # 先让控制器订阅反馈，再让窗口读取控制器的锁定和归零状态。
         self.control = RobotControl(self.streams)
         self.control.notice.connect(self.command_notice)
         self.streams.command_result.connect(self.command_result)
@@ -157,6 +164,7 @@ class MainWindow(Prototype):
         for i,(_,angle) in enumerate(self.targets):
             angle.valueChanged.connect(lambda _,i=i:self.rejected_angles.discard(i))
             angle.editingFinished.connect(lambda i=i:self.check_angle(i))
+        # 有效帧到达就更新数据和判定器。定时器另行负责过期检查、演出推进和重绘。
         self.streams.packet.connect(self.on_packet)
         self.streams.status.connect(self.on_status)
         self.streams.fault.connect(self.on_fault)
@@ -229,6 +237,7 @@ class MainWindow(Prototype):
         self.db.event("link_"+state,topic,payload={"message":reason})
         if topic == "medical" and state == "connecting":
             self.rate.setValue(10)
+        # 任一路离线都取消演出。A 路还要丢弃旧曲线和计时起点，断线不能算作恢复正常。
         if state != "streaming":
             self.connected[i] = False
             self.frames.pop(topic,None)
@@ -250,12 +259,15 @@ class MainWindow(Prototype):
         self.frames[topic] = data
         self.connected[i] = True
         seq = data["seq"]
+        # 使用网络线程记下的接收时刻，避免把界面排队等待的时间算进异常持续时长。
         stamp = self.streams.last_received(topic)
         if i == 0:
+            # A 路让病房小屏和监护详情共用同一帧，避免调到 50 Hz 时两处显示不同读数。
             self.series.append((stamp,data))
             self.ward.vitals = (data["hr"],data["spo2"],data["temp"])
             self.ward.ecg_points = [row["ecg"] for _,row in self.series]
             summary = f"心率 {data['hr']} bpm    血氧 {data['spo2']}%    体温 {data['temp']}℃"
+            # 每个有效 A 帧都参加判断。报警起止独立记入事件表，无需等到第十帧。
             for event in self.detector.feed(data,stamp):
                 if not event.startswith("trigger_"):
                     self.db.event(event,topic,seq,payload=data,mono_ns=round(stamp*1e9))
@@ -269,6 +281,7 @@ class MainWindow(Prototype):
                     # 延后一批确认，允许同批停止、取消或手动命令撤销候选。
                     self.candidate = (time.monotonic()+.010,event,self.snapshot())
         else:
+            # B 路显示设备回报的关节角和夹爪。只在首帧初始化目标，后续反馈保留用户正在编辑的值。
             self.current = [data[k] for k in ("j1","j2","j3")]
             self.closed = bool(data["gripper"])
             if data["estop"] and not self.locked:
@@ -284,6 +297,7 @@ class MainWindow(Prototype):
             if self.can_play() and self.started is None:
                 self.enable.setEnabled(self.detector.armed or self.detector.normal_for >= 1)
             summary = f"关节 {self.current}°    夹爪 {int(self.closed)}    急停 {data['estop']}"
+        # 两路分别按原始序号抽样。比如第 10、20 帧入库，第 21 帧仍更新界面和报警。
         if seq % 10 == 0:
             self.db.insert_record(topic,seq,summary,json.dumps(data,ensure_ascii=False),
                                   mono_ns=round(stamp*1e9))
@@ -312,6 +326,7 @@ class MainWindow(Prototype):
             return
         if self.locked or self.started is not None or self.control.pending:
             return
+        # 手动应用目标时撤销联动候选，避免控制过程中突然切到漫画。
         self.cancel_arm(reason="manual_command")
         cmd = dict(cmd="move_joints",gripper=self.grip.currentIndex())
         cmd.update({f"j{i+1}":angle.value() for i,(_,angle) in enumerate(self.targets)})
@@ -321,6 +336,7 @@ class MainWindow(Prototype):
         self.record("控制",self.robot_note.text())
 
     def estop(self):
+        # 按下急停先中止本地演出并锁住编辑，再申请发送。只有收到 B 的急停反馈才算设备确认。
         self.cancel_arm(reason="estop")
         self.locked = True
         self.homing = False
@@ -329,6 +345,7 @@ class MainWindow(Prototype):
         self.refresh()
 
     def reset_robot(self):
+        # 复位时把输入框的目标设为零。控制器仍要等到夹爪张开、关节归零才解除锁定。
         if self.frames.get("robot",{}).get("estop") and not self.homing:
             self.homing = self.control.send({"cmd":"reset"})
             if self.homing:
@@ -356,6 +373,7 @@ class MainWindow(Prototype):
             self.start_show(float(offset),"手动预览")
 
     def snapshot(self):
+        # 复制触发时的阈值、计时和双路样本。稍后即使读数恢复，历史页仍能解释为什么开演。
         info = self.detector.evidence()
         now = time.monotonic()
         for topic in TOPICS:
@@ -369,6 +387,7 @@ class MainWindow(Prototype):
         data = self.candidate[2] if self.candidate else self.snapshot()
         data["reasons"] = [self.candidate[1].removeprefix("trigger_") if self.candidate else "manual"]
         data["offset"] = offset
+        # 每场分配一个编号，历史查询能据此配对开始与完播或中止记录。
         self.scene_id = uuid4().hex
         self.db.event("scene_start","medical",data["medical"].get("seq"),self.scene_id,data)
         self.candidate = None
@@ -376,6 +395,7 @@ class MainWindow(Prototype):
         self.enable.setChecked(False)
         self.navigate(2)
         self.record("演出",reason)
+        # 预览下落时偏移为 9 秒。之后按时钟计算进度，绘制变慢也不会逐帧累积延迟。
         self.started = time.monotonic()-offset
         self.sound_position = offset-.01
         self.refresh()
@@ -409,6 +429,7 @@ class MainWindow(Prototype):
             if self.sound_position < when <= t:
                 self.fx.play(name)
         self.sound_position = t
+        # 前九秒在病房绘制。切到外景时将总时间减去九秒，让外景从自己的零秒开始。
         if t < 9:
             self.story.setCurrentIndex(0)
             self.ward.seconds = t
@@ -423,11 +444,13 @@ class MainWindow(Prototype):
 
     def tick(self):
         now = time.monotonic()
+        # 先查命令超时和两路数据年龄，再检查候选。断线会通过 on_status 清除尚未开演的请求。
         self.control.poll(now)
         for topic,age in zip(TOPICS,(2.5,1.0)):
             if topic in self.frames and now-self.streams.last_received(topic)>age:
                 self.streams.stop(topic)
                 self.record("通信","数据过期，请重新连接")
+        # 候选到期后再核准一次。这里没有向机械臂发送目标的操作。
         if self.candidate and now >= self.candidate[0]:
             if self.can_play():
                 self.start_show(0.,"持续异常" if self.candidate[1]=="trigger_duration" else "累计异常")
@@ -443,6 +466,7 @@ class MainWindow(Prototype):
                 self.ward.gripped = self.closed
             if self.arm.isVisible():
                 self.arm.update()
+        # 限制常规仪表刷新频率。每帧报警判定与上面的动画刷新仍各自执行。
         if now-self.last_repaint > .045:
             self.last_repaint = now
             self.refresh()
@@ -554,6 +578,8 @@ class MainWindow(Prototype):
         return show_history(self,self.db)
 
     def closeEvent(self,event):
+        # 关闭时先停止新任务、记录演出终态，再停通信并排空数据库队列。
+        # 若通信线程仍在退出，暂缓销毁窗口，由定时器稍后重试。
         self.exiting = True
         self.timer.stop()
         self.cancel_arm(reason="window_close")

@@ -47,6 +47,7 @@ class SoundFX:
             from pathlib import Path
             try:
                 self.temp = TemporaryDirectory()
+                # 启动时一次性生成四个短音效，播放时直接取临时文件，避免在绘制过程中合成。
                 self.files = {}
                 for name in ("alarm","motor","wind","pad"):
                     path = Path(self.temp.name) / (name+".wav")
@@ -64,6 +65,7 @@ class SoundFX:
     def play(self, name):
         if self.available and not self.muted:
             try:
+                # 异步播放不阻塞界面。设备失败时暂停后续声音，报警文字和演出时间轴仍可工作。
                 winsound.PlaySound(self.files[name], winsound.SND_FILENAME |
                                    winsound.SND_ASYNC | winsound.SND_NODEFAULT)
             except (RuntimeError, OSError):

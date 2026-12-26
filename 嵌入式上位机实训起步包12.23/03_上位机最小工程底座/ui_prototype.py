@@ -217,6 +217,7 @@ class WardIllustration(W.QWidget):
         return min(self.width()/788, self.height()/280)
 
     def locate(self, pos):
+        # 把鼠标位置从窗口像素换回病房绘图坐标，缩放后仍能点中屏幕和机械臂。
         point = ((pos - C.QPointF(self.width()/2, self.height()/2))
                  / self.scale_factor() + C.QPointF(350,140))
         if self.screen.contains(point):
@@ -237,11 +238,13 @@ class WardIllustration(W.QWidget):
     def mousePressEvent(self, event):
         target = self.locate(event.position())
         if event.button() == Qt.MouseButton.LeftButton and target >= 0:
+            # 这里只发出页面编号。外层窗口统一处理切页，正式版还可以先停止演出。
             self.selected.emit(target)
 
     def draw_monitor(self, p):
         p.save()
         p.translate(self.screen.topLeft())
+        # 原型传入示例值，正式窗口在 on_packet 中填入 A 路读数。离线时用空值清屏。
         hr, oxygen, temp = self.vitals or (None,None,None)
         high, low = hr is not None and hr>115, oxygen is not None and oxygen<93
         red = "#ff6671"
@@ -377,6 +380,7 @@ class WardIllustration(W.QWidget):
         rect(383,-12,70,35,"445e73",6)
         rect(392,17,52,15,"9dbac8",4)
         rect(402,27,31,24,"203b51",4)
+        # 原型用固定时间展示分镜，正式版传入连续的病房时间。下面用平滑函数衔接伸臂、提起和出窗。
         t = self.seconds if self.seconds is not None else (0,6,8.7)[self.shot]
         def smooth(t):
             u = max(0.,min(1.,t))
@@ -388,6 +392,7 @@ class WardIllustration(W.QWidget):
         x2, y2 = 323+6*reach + 83*swing, 88+12*reach-50*lift
         x1, y1 = 358-18*reach+33*swing,41+12*reach-18*lift
         j1,j2,j3 = getattr(self, "feedback", (0,0,0))
+        # 开始时沿用 B 路姿态，随伸臂进度逐渐过渡到漫画轨迹。这里的坐标只用于画图。
         blend = 1-reach
         x1 += blend*j1*.07
         y1 += blend*j2*.1
@@ -805,6 +810,7 @@ class MainWindow(W.QMainWindow):
         root.addWidget(self.pages, 1)
         root.addWidget(self.connections())
         self.setMinimumSize(960, 590)
+        # 页面编号与堆叠顺序一致，0 为监护仪，1 为机械臂，2 为病房首页。
         self.ward.selected.connect(self.navigate)
         self.pages.currentChanged.connect(self.show_title)
         for key, index in (("Escape",2), ("Alt+1",0), ("Alt+2",1)):
@@ -874,6 +880,7 @@ class MainWindow(W.QMainWindow):
         for i, weight in enumerate([12,11,9]):
             if i:
                 vital.addWidget(rule())
+            # 静态版创建示意曲线。正式窗口继承此布局并把 trace_class 替换成 LiveTrace。
             self.channels.append(self.trace_class(i))
             vital.addWidget(self.channels[-1], weight)
         stack.addWidget(panel,1)

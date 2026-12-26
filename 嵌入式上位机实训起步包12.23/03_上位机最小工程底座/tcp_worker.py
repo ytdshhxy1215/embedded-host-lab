@@ -18,6 +18,7 @@ def verify_checksum(data_dict: dict) -> bool:
     """简单字节累加校验和验证（与下位机仿真器保持一致）"""
     if "checksum" not in data_dict:
         return False
+    # 正式双路程序只从这个原版模块导入校验函数。去掉校验字段，再按仿真器相同的顺序编码。
     expected = data_dict.get("checksum")
     payload = {k: v for k, v in data_dict.items() if k != "checksum"}
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")

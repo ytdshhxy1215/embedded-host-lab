@@ -11,6 +11,8 @@ from uuid import uuid4
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+# 保留原遥测表。sample_context 用记录编号补充会话和时间，旧数据可继续读取。
+# sessions 区分断开重连，events 单独记录报警、手动命令和每场演出的起止。
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS telemetry_records (
  id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -51,6 +53,7 @@ class DatabaseManager(QObject):
         self._closed = False
         self._ready = False
         self._pending_starts = {}
+        # 窗口只提交写入和分页请求。数据库线程按队列顺序操作 SQLite，避免在绘制时等待磁盘。
         self._thread = Thread(target=self._run, daemon=True)
         self._thread.start()
         self._submit("init", ())
@@ -59,6 +62,7 @@ class DatabaseManager(QObject):
         with self._lock:
             if self._closed:
                 raise RuntimeError("数据库已关闭")
+            # 采样和查询先限流，为报警、演出终态和会话结束等任务预留 128 个位置。
             if self._queue.qsize() >= (896 if kind in ("sample", "query") else 1024):
                 self._fail(kind, reply, "数据库队列已满")
                 return False
@@ -84,6 +88,7 @@ class DatabaseManager(QObject):
     def event(self, kind, topic=None, seq=None, scene_id=None, payload=None,
               *, mono_ns=None, utc=None, session_id=None):
         eid = str(uuid4())
+        # 入队前把证据序列化为文本，避免等待写库期间界面数据被下一帧改写。
         body = json.dumps({} if payload is None else payload, ensure_ascii=False)
         with self._lock:
             sid = session_id or self.sessions.get(topic)
@@ -104,6 +109,8 @@ class DatabaseManager(QObject):
         return reply.result()
 
     def page(self, token, topic=None, before=None):
+        # 每次查 11 条，界面显示 10 条并用多出的一条判断是否还有下一页。
+        # 用当前页末条编号继续往前查，新增记录不会把已经看过的行挤到下一页。
         if topic in ("events", "scenes"):
             sql = """SELECT rowid, utc, coalesce(topic,'系统'), coalesce(seq,'—'), kind,
                      session_id,utc FROM events WHERE 1"""
@@ -139,6 +146,7 @@ class DatabaseManager(QObject):
                     self.end_session(topic, "退出")
                 self._closed = True
                 self._queue.put(None)
+        # 队尾的结束标志排在已有写入之后，关闭时等待工作线程处理完这些任务。
         self._thread.join()
         return self.unsaved
 
@@ -160,6 +168,7 @@ class DatabaseManager(QObject):
             if first is None:
                 return
             batch = [first]
+            # 连续遥测最多合并 32 条，收集时限约 100 毫秒。遇到事件或查询就先结束这一批。
             deadline = time.monotonic() + .1
             while len(batch) < 32 and batch[-1][0] == "sample":
                 try:
@@ -180,6 +189,7 @@ class DatabaseManager(QObject):
     def _execute(self, batch):
         for attempt in range(3):
             try:
+                # 连接上下文负责事务提交或回滚，closing 负责释放文件句柄，避免退出后数据库仍被占用。
                 with closing(sqlite3.connect(self.db_path, timeout=.1)) as conn, conn:
                     conn.execute("PRAGMA foreign_keys=ON")
                     if not self._ready:
@@ -205,6 +215,7 @@ class DatabaseManager(QObject):
                             conn.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?)", args)
                         elif kind == "sample":
                             now = datetime.now().isoformat(" ", timespec="milliseconds")
+                            # 遥测和所属会话上下文在同一事务里写入，用刚插入的行号关联两张表。
                             cursor = conn.execute(
                                 "INSERT INTO telemetry_records(created_at,topic,seq,summary,raw_json) VALUES(?,?,?,?,?)",
                                 (now, *args[:4]))

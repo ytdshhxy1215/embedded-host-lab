@@ -10,7 +10,7 @@
 
 ## 设计和验收
 
-[技术手册总览](docs/README.md) · [系统接口](docs/01-system.md) · [联动与分镜](docs/02-linkage.md) · [逐项验收](docs/03-acceptance.md) · [阶段评估](docs/04-review.md)
+[技术手册总览](docs/README.md) · [系统接口](docs/01-system.md) · [联动与分镜](docs/02-linkage.md) · [逐项验收](docs/03-acceptance.md) · [阶段评估](docs/04-review.md) · [代码讲解与录屏指南](docs/05-code-walkthrough.md)
 
 离线工作表的生成方法见技术手册。设计稿中的单屏三栏已调整为病房加两处可点击详情。两路遥测按序号每十帧入库。报警、连接、命令反馈与演出起止单独写入 SQLite。点击监护仪的「历史查询」可翻页、按来源筛选、查看原文或回查演出触发依据。Windows 有本地短提示音和静音控制，容器以屏幕提示为主。双环境十分钟实测与证据范围见阶段评估。
 
@@ -49,6 +49,8 @@ docker compose up -d --build --wait
 静态作业入口为 03 下的 `ui_prototype.py`，可只带该文件和 PyQt6 运行。它提供固定样例与手动分镜。实时版由 `main.py` 复用同一套画面。迭代截图见 `prototype/`。
 
 ## 代码导览
+
+录屏前可以先看 [一分钟讲解稿和源码定位表](docs/05-code-walkthrough.md)。安装技术手册使用的 `markdown-it-py` 后，在仓库根目录执行 `python tools/build_walkthrough.py`，即可生成能离线查看代码片段的 `ICU-404-代码讲解.html`。
 
 课程代码位于 `嵌入式上位机实训起步包12.23`。课件、作业原文、环境说明与提示词文档保留在本机，仓库暂未添加开源许可证。
 

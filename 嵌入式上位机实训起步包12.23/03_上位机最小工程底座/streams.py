@@ -1,4 +1,4 @@
-"""ICU-404 本机双路通信。只有主线程的手动操作入口 Streams.send 可提交命令。"""
+"""ICU-404 本机双路通信。调频走 Streams.send，机械臂面板通过 RobotControl 调用 Streams.submit。"""
 
 import codecs
 import json
@@ -15,6 +15,7 @@ from PyQt6.QtCore import QObject, QThread, Qt, pyqtSignal, pyqtSlot
 from tcp_worker import verify_checksum
 
 
+# 每路都绑定自己的协议和端口。超时按最后一帧有效数据计算，单位为秒。
 _PORT = {"medical": 9001, "robot": 9002}
 _TIMEOUT = {"medical": 2.5, "robot": 1.0}
 _AXES = {"j1": 180, "j2": 90, "j3": 135}
@@ -50,12 +51,14 @@ def _unique(pairs):
 
 
 def _parse(line, topic):
+    # 换行划定了报文边界。这里才把完整字节串转成字典，同时拒绝同名字段。
     data = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
     if isinstance(data, dict) and "checksum" not in data:
         raise ValueError("缺少校验")
     if (not isinstance(data, dict) or type(data.get("checksum")) is not int
             or not verify_checksum(data)):
         raise ValueError("校验失败")
+    # 即使校验和正确，仍要核对来源及字段。例如 B 的触觉力必须恰好有三项。
     if data.get("type") != topic:
         raise ValueError("数据来源不符")
     valid = (type(data.get("seq")) is int and 0 < data["seq"] < 2**63
@@ -79,6 +82,7 @@ def _parse(line, topic):
     return data
 
 
+# 每次连接都有独立的取消标志和命令队列。重连后旧指令不会跟到新连接。
 @dataclass(eq=False)
 class _Session:
     topic: str
@@ -138,6 +142,7 @@ class _Worker(QObject):
         with session.lock:
             if not session.fresh() or not session.allowed(cmd["cmd"]):
                 return
+            # 只有一个待发位置。急停可以取代尚未发送的运动，后来的普通指令不能覆盖急停。
             emergency = cmd["cmd"] == "estop"
             if emergency:
                 session.gate = "pending"
@@ -165,6 +170,7 @@ class _Worker(QObject):
             if session.cancel.is_set():
                 self.result.emit(session.session_id, cid, "cleared", time.monotonic_ns(), kind)
                 return
+            # 网络线程完成写入后才记下发送时刻。此时只知道字节已写出，到位要看后续反馈。
             sock.sendall(payload)
             sent = time.monotonic_ns()
         except OSError as exc:
@@ -207,6 +213,7 @@ class _Worker(QObject):
                 raise ValueError("数据过期，请重新连接")
             self._write(sock, session)
             try:
+                # TCP 每次返回一段字节，2048 是本次最多读取的字节数，和单帧长度无关。
                 chunk = sock.recv(2048)
             except socket.timeout:
                 continue
@@ -220,6 +227,8 @@ class _Worker(QObject):
             tail = chunk.rsplit(b"\n", 1)[-1]
             if tail != chunk:
                 decoder.reset()
+            # 把上次剩下的半帧接到新数据前面。一次读到多行时，循环逐行取完。
+            # 例如收到两行半，先交付两行，最后半行保留在 buffer 中等下次补齐。
             buffer.extend(chunk)
             while b"\n" in buffer and not session.cancel.is_set():
                 cut = buffer.index(b"\n")
@@ -230,6 +239,7 @@ class _Worker(QObject):
                 if not line:
                     continue
                 try:
+                    # 先检查完整性与字段，再比较当前连接的序号。重复、倒序帧都不能推进报警计时。
                     data = _parse(line, topic)
                     if data["seq"] <= seq:
                         raise ValueError("重复或倒序")
@@ -248,6 +258,7 @@ class _Worker(QObject):
                 mismatches = 0
                 if seq and data["seq"] > seq + 1:
                     self.warning.emit(session, f"帧号跳变：{seq} → {data['seq']}")
+                # 只有通过检查的帧才能刷新超时基准。允许序号向前跳，由曲线和判定器处理缺口。
                 last, seq = stamp, data["seq"]
                 session.feedback(data, stamp, self._clear)
                 self.frame.emit(session, data, stamp)
@@ -273,6 +284,8 @@ class _Channel(QObject):
         self.worker = _Worker()
         self.worker.moveToThread(self.net_thread)
         self.net_thread.finished.connect(self.worker.deleteLater)
+        # 接收循环会占用工作线程。启动和回传数据走排队信号，界面更新留在主线程。
+        # 断开与入队用直连，只修改受锁保护的状态，不在界面线程里收发网络数据。
         self.begin.connect(self.worker.run, Qt.ConnectionType.QueuedConnection)
         self.cancel.connect(self.worker.stop, Qt.ConnectionType.DirectConnection)
         self.submit.connect(self.worker.enqueue, Qt.ConnectionType.DirectConnection)
@@ -292,6 +305,7 @@ class Streams(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._closed = False
+        # A、B 各有自己的工作线程、连接和接收缓冲，一路等待数据时另一路仍可收发。
         self._channels = {topic: _Channel(self) for topic in _PORT}
 
     def session_id(self, topic):
@@ -347,6 +361,7 @@ class Streams(QObject):
     @pyqtSlot(object, object, float)
     def _frame(self, session, data, stamp):
         topic = session.topic
+        # 信号排队期间可能已经断开重连。交付前再次检查会话身份和数据年龄。
         if not self._active(session) or time.monotonic() - stamp > _TIMEOUT[topic]:
             return
         ch = self._channels[topic]
@@ -354,6 +369,7 @@ class Streams(QObject):
             ch.streaming = True
             self.status.emit(topic, "streaming", "已连接，正在接收")
         if self._active(session):
+            # 先保存工作线程的接收时间，再发出信号。窗口处理这帧时就能取到对应时间。
             ch.received_at = stamp
             self.packet.emit(topic, data)
 
