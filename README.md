@@ -12,7 +12,7 @@
 
 [技术手册总览](docs/README.md) · [系统接口](docs/01-system.md) · [联动与分镜](docs/02-linkage.md) · [逐项验收](docs/03-acceptance.md) · [阶段评估](docs/04-review.md)
 
-离线工作表的生成方法见技术手册。设计稿中的单屏三栏已调整为病房加两处可点击详情。当前仅遥测每十帧持久化，运行事件保留在内存，完整事件库迁移和性能验收仍待实施。
+离线工作表的生成方法见技术手册。设计稿中的单屏三栏已调整为病房加两处可点击详情。两路遥测按序号每十帧入库。报警、连接、命令反馈与演出起止单独写入 SQLite。点击监护仪的「历史查询」可翻页、按来源筛选、查看原文或回查演出触发依据。Windows 有本地短提示音和静音控制，容器以屏幕提示为主。双环境十分钟实测与证据范围见阶段评估。
 
 ## 换一台电脑运行
 
@@ -58,7 +58,7 @@ docker compose up -d --build --wait
 | `demo1_skeleton.py`、`demo2_controls_qss.py` | 布局、信号、控件联动、二次确认和 QSS |
 | `demo3_thread_json.py`、`demo4_plot_sqlite.py` | 线程、拆分与合并数据帧、曲线、报警和降频写库 |
 | `02_下位机仿真器` | `sim_medical.py` 和 `sim_robot.py` 提供本地 TCP 服务 |
-| `03_上位机最小工程底座` | `main.py` 装配窗口与时间轴，`streams.py` 处理双路通信并复用 `tcp_worker.py` 校验，`monitor.py` 判定异常，`fall.py` 绘制下落，`db_manager.py` 写入与查询 SQLite |
+| `03_上位机最小工程底座` | `main.py` 装配窗口与时间轴，`streams.py` 处理双路通信并复用 `tcp_worker.py` 校验，`monitor.py` 判定异常，`fall.py` 绘制下落，`robot_control.py` 处理急停、归零与插值，`db_manager.py` 和 `history.py` 负责异步存储与查询，`sound_fx.py` 生成本地音效 |
 
 原版可回看提交 `319d6c8`。保留命令队列、换行分帧、校验和、断开与发送信号的 DirectConnection、固定数据库路径和退出等待。每 10 帧保存一次，波形使用最多 100 点的缓冲区更新已有曲线。
 
@@ -87,7 +87,26 @@ py -3.13 -m venv .venv
 docker compose run --rm --no-deps desktop python3 tools/smoke.py
 ```
 
-## 后续交付
+## 验收复测
+
+从仓库根目录执行。单元与窗口集成测试各端包含相同的 37 个用例。容器测试命令只读挂载测试脚本，日常演示无需挂载。
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest discover -s tools -p "test_*.py" -v
+docker compose run --rm --no-deps -v "${PWD}/tools:/lab/tools:ro" desktop python3 -B -m unittest discover -s tools -p "test_*.py" -v
+```
+
+十分钟压力测试使用临时目录和独立端口，每次完整演出按实际绘制完成数统计。执行以下命令时，建议使用单独的 PowerShell 窗口，关闭窗口后恢复默认显示设置。
+
+```powershell
+$env:QT_QPA_PLATFORM="offscreen"
+.\.venv\Scripts\python.exe -B tools/soak.py
+docker compose run --rm --no-deps -v "${PWD}/tools:/lab/tools:ro" desktop bash -c 'Xvfb :97 -screen 0 1440x900x24 -nolisten tcp -noreset & sleep 0.5; DISPLAY=:97 python3 -u tools/soak.py'
+```
+
+录屏时可运行 `.\.venv\Scripts\python.exe tools/lab_console.py` 同屏查看两个原版仿真器的真实输出，再单独启动 03 的 `main.py`。不要同时运行 `run_lab.py`。
+
+## 课程交付清单
 
 - **静态原型**。使用 PyQt6 布局管理器，先不接网络、线程和数据库。保留初版和两轮具体修改，记录选择原因。打包独立的 `ui_prototype.py`、`prompt_log.md`、`round1.png` 和 `final.png`。
 - **报告**。写清使用场景、移植改动和至少两条真实问题的报错、原因与解决过程。准备正常刷新、异常联动、仿真器收到指令、历史查询四张实测图。

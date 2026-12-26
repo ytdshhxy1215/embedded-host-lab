@@ -54,6 +54,9 @@ class Replay(C.QObject):
         self.commands.append((topic,cmd.copy()))
         return str(len(self.commands))
 
+    def send(self,topic,cmd):
+        return bool(self.submit(topic,cmd))
+
     def shutdown(self):
         return True
 
@@ -202,11 +205,40 @@ class Cases(unittest.TestCase):
             self.w.begin_manual()
             for delta in (0,.001):
                 self.t=110+age+delta
+                self.send(topic,corrupt=True,ts=3600)
                 self.send(B if topic==A else A,ts=-3600)
                 self.w.tick()
                 self.assertEqual(self.w.started is None,delta>0)
 
-    def test_E05_E07_C02(self):
+    def test_E05_disabled_and_unavailable(self):
+        for case in ("disabled", A, B, "estop"):
+            for topic in (A,B):
+                self.s.stop(topic)
+                self.s.start(topic)
+            self.arm()
+            if case=="disabled":
+                self.w.cancel_arm()
+            elif case in (A,B):
+                self.s.stop(case)
+            for i in range(41):
+                self.t=102+i/10
+                if case!=B:
+                    self.send(B,estop=case=="estop")
+                if case!=A:
+                    self.send(A,hr=116)
+                    self.assertTrue(self.w.detector.alarm)
+                self.w.tick()
+                self.assertIsNone(self.w.started)
+            for topic in (A,B):
+                self.s.stop(topic)
+                self.s.start(topic)
+            for i in range(51):
+                self.pulse(107+i/10,True)
+                self.assertIsNone(self.w.started)
+        self.assertFalse(self.s.commands)
+        self.assertFalse(self.rows("select kind from events where kind='scene_start'"))
+
+    def test_E07_C02(self):
         for action in ("disconnect_a","disconnect_b","cancel","stop","feedback"):
             self.t+=3
             self.pulse(self.t)
@@ -214,7 +246,11 @@ class Cases(unittest.TestCase):
             self.assertIsNotNone(self.w.started)
             self.send(B,gripper=1,imu_pitch=1.5)
             self.w.refresh()
-            self.assertTrue(self.w.closed and self.w.stop.isEnabled())
+            self.w.move(20,30)
+            self.w.resize(1060,700)
+            app.processEvents()
+            self.assertTrue(self.w.closed and self.w.stop.isEnabled() and self.w.stop.isVisible())
+            self.assertEqual(self.w.imu[0].text(),"+1.50°")
             if action.startswith("disconnect"):
                 self.s.stop(A if action.endswith("a") else B)
             elif action=="feedback":
@@ -341,6 +377,23 @@ class Cases(unittest.TestCase):
             self.assertFalse(w.art_ready)
             self.assertIn("exterior",w.instruction.text())
             self.assertFalse(w.play.isEnabled())
+            w.timer.stop()
+            for topic in (A,B):
+                w.streams.deliver(topic,self.t,1)
+            w.refresh()
+            w.begin_manual()
+            self.assertIsNone(w.started)
+            w.apply_rate()
+            w.apply_pose()
+            self.assertEqual([cmd["cmd"] for _,cmd in w.streams.commands],
+                             ["set_rate","move_joints"])
+            w.close()
+        restored=main.MainWindow()
+        self.addCleanup(restored.close)
+        for topic in (A,B):
+            restored.streams.deliver(topic,self.t,1)
+        restored.begin_manual()
+        self.assertIsNotNone(restored.started)
 
 
 class RealClock(unittest.TestCase):
