@@ -6,7 +6,9 @@ host="$kit/03_上位机最小工程底座"
 export DISPLAY=:99
 export XDG_RUNTIME_DIR=/tmp/runtime-lab
 mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/.fluxbox"
-touch "$HOME/.fluxbox/init"
+cp /etc/X11/fluxbox/init "$HOME/.fluxbox/init"
+echo 'session.screen0.windowPlacement: CenterPlacement' >> "$HOME/.fluxbox/init"
+echo '*font: WenQuanYi Zen Hei-10' > "$HOME/.fluxbox/overlay"
 
 cleanup() {
     trap - EXIT
@@ -21,7 +23,7 @@ for i in {1..100}; do
     if [ -S /tmp/.X11-unix/X99 ]; then break; fi
     sleep 0.05
 done
-fluxbox -log /tmp/fluxbox.log &
+fluxbox >/tmp/fluxbox.log 2>&1 &
 python3 "$sims/sim_medical.py" &
 python3 "$sims/sim_robot.py" &
 x11vnc -display "$DISPLAY" -localhost -rfbport 5900 -forever -shared -nopw -quiet -noxdamage &

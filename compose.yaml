@@ -3,6 +3,8 @@ services:
   desktop:
     build: .
     init: true
+    environment:
+      TZ: ${LAB_TZ:-Asia/Shanghai}
     ports:
       - "127.0.0.1:${LAB_PORT:-6080}:6080"
     volumes:

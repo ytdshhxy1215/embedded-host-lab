@@ -10,6 +10,8 @@ RUN apt-get -o Acquire::Retries=4 update && \
     ln -sf vnc.html /usr/share/novnc/index.html
 
 WORKDIR /lab
+RUN echo '{"autoconnect":"true","resize":"scale"}' > /usr/share/novnc/defaults.json && \
+    install -d -m 1777 /tmp/.X11-unix
 COPY 嵌入式上位机实训起步包12.23/ ./嵌入式上位机实训起步包12.23/
 COPY tools/smoke.py tools/
 COPY docker/start.sh docker/
