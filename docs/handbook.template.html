@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ICU-404 · 双仿真器设计与验收</title>
+<style>
+:root{--ink:#182d3b;--muted:#486073;--edge:#d9e4e8;--sea:#006b61;--dark:#102e39;--mint:#8ce5ce}
+*{box-sizing:border-box}
+html{scroll-padding-top:74px}
+body{margin:0;background:#f1f5f6;color:var(--ink);font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
+a{color:var(--sea);text-underline-offset:4px}
+nav{position:sticky;top:0;z-index:3;background:var(--dark);display:flex;gap:30px;align-items:center;padding:14px max(4vw,16px);overflow:auto;white-space:nowrap}
+nav b{letter-spacing:2px;color:var(--mint);margin-right:auto}
+nav a{font-size:14px;color:white;text-decoration:none}
+nav a:hover{text-decoration:underline}
+main{width:min(1240px,94%);margin:26px auto}
+article,header{padding:clamp(18px,3vw,44px);margin-bottom:24px;background:white;border:1px solid var(--edge);border-radius:14px}
+header{background:var(--dark);color:white;border:none}
+header small{letter-spacing:2px;color:var(--mint)}
+header p{font-size:clamp(24px,3.4vw,46px);font-weight:650;margin:6px 0 18px;line-height:1.4}
+.flow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-weight:600;font-size:15px}
+.flow span{background:#1e4550;padding:7px 14px;border-radius:6px}
+.flow em{color:var(--mint);font-style:normal}
+h1{font-size:clamp(22px,2.5vw,32px);margin:0 0 12px;line-height:1.45}
+h2{font-size:22px;margin-top:38px;padding:0 0 8px;border-bottom:2px solid var(--edge);color:#104f53}
+h3{font-size:18px}
+li{margin-bottom:9px}
+table{width:100%;border-collapse:collapse;font-size:14px;line-height:1.7}
+th,td{padding:11px;text-align:left;vertical-align:top;border:1px solid var(--edge);overflow-wrap:anywhere}
+th{background:#e6f3ef;color:#135452;white-space:nowrap}
+tbody tr:nth-child(even){background:#f7fafb}
+tbody tr:hover{background:#ebf6f4}
+.scroller{overflow:auto;margin:18px 0}
+code{font:0.91em/1.6 Consolas,monospace;background:#edf3f6;padding:2px 4px;border-radius:4px;overflow-wrap:anywhere}
+pre{padding:18px 20px;overflow:auto;background:#142f3e;color:#d5f6e7;border-radius:8px;font-size:15px}
+pre code{background:none;padding:0}
+button,select,input,textarea,.upload{font:inherit;font-size:14px;padding:7px 10px;border-radius:6px;border:1px solid #a4bbc4;background:white;color:var(--ink);max-width:100%}
+button,.upload{background:var(--sea);color:white;cursor:pointer;border:1px solid var(--sea)}
+button:hover,.upload:hover{background:#074c47}
+.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}
+#controls{background:#edf6f4;padding:18px;border-radius:10px;margin:24px 0}
+#controls p{font-size:14px;margin:4px 0}
+#summary{font-weight:bold;color:#075954}
+td[data-code]{font:bold 15px/1.8 Consolas,monospace;white-space:nowrap;color:var(--sea)}
+#part3 table{min-width:980px}
+#part3 td:nth-child(2){width:14%}
+#part3 td:nth-child(3){width:25%}
+#part3 td:nth-child(4){width:27%}
+#part3 td:last-child{min-width:170px;width:18%}
+td select,textarea{width:100%;display:block}
+textarea{resize:vertical;min-height:60px;margin-top:5px}
+output{display:block;color:#963d1d}
+footer{text-align:center;color:var(--muted);font-size:14px;margin-bottom:30px}
+@media(max-width:720px){nav{gap:18px}nav b{display:none}body{font-size:15px}table{min-width:600px}h2{font-size:19px}article{padding:16px}}
+@media print{nav,header,#controls,footer{display:none}article{padding:0;border:0;break-before:page}article:first-of-type{break-before:auto}main{width:100%;margin:0}body{background:white;font-size:10pt}h1,h2,h3{break-after:avoid}tr{break-inside:avoid}table,#part3 table{min-width:0;font-size:8pt}td,th{padding:4px}#part3 td:last-child{min-width:80px}pre{white-space:pre-wrap;color:black}textarea,select{display:none}.scroller{overflow:visible}}
+</style>
+<nav><b>ICU / 404</b>{{nav}}</nav>
+<main>
+<header>
+<small>工程设计　/　课堂仿真　·　V1.0</small>
+<p>双路监测与漫画联动</p>
+<div class="flow"><span>A　生命体征</span><em>→</em><span>持续 3 秒或 60 秒内 3 次</span><em>→</em><span>18 秒本地演出</span><em>←</em><span>B　姿态反馈与急停</span></div>
+</header>
+{{content}}
+</main>
+<footer>ICU-404　·　验收表 {{version}}　·　{{total}} 项</footer>
+<template id="form">
+<div id="controls">
+<strong>验收工作表　/　{{total}} 项</strong>
+<p>用于本轮复测。状态保留在当前页面，关闭前请导出。导入会替换当前记录。打印请用浏览器打印功能，记录以导出文件为准。</p>
+<div class="tools">
+<input id="build" aria-label="版本" placeholder="提交号 / 原型版本">
+<input id="env" aria-label="环境" placeholder="机器、系统、Qt、缩放">
+<button id="save">导出记录</button><button id="pick">导入记录</button>
+<input id="file" hidden type="file" accept=".json">
+</div>
+<div class="tools">
+<input id="q" type="search" aria-label="搜索验收项" placeholder="编号、关键词或证据">
+<select id="status" aria-label="状态筛选"><option>全部</option></select>
+<a id="first" href="#controls">首个匹配项 ↓</a>
+</div>
+<div id="summary" aria-live="polite"></div><output id="message"></output>
+</div>
+</template>
+<script>
+"use strict";
+const byId=id=>document.getElementById(id);
+const test=byId("part3");
+test.querySelector("h1").after(byId("form").content.cloneNode(true));
+document.querySelectorAll("table").forEach(table=>{
+  const wrap=document.createElement("div");wrap.className="scroller";
+  table.before(wrap);wrap.append(table);
+});
+const version="{{version}}", choices=["未测","通过","失败","阻塞"];
+choices.forEach(x=>byId("status").add(new Option(x,x)));
+const rows=Array.from(test.querySelectorAll("td[data-code]"),cell=>{
+  const id=cell.dataset.code, tr=cell.parentElement, words=tr.textContent.toLowerCase();
+  tr.id=id;
+  const select=document.createElement("select"), note=document.createElement("textarea");
+  select.setAttribute("aria-label",id+" 结果");note.setAttribute("aria-label",id+" 证据");
+  choices.forEach(x=>select.add(new Option(x,x)));
+  note.placeholder="实测、证据路径、缺陷号";
+  tr.insertCell().append(select,note);
+  return {id,tr,words,select,note};
+});
+test.querySelectorAll("thead tr").forEach(tr=>{
+  const th=document.createElement("th");th.textContent="本次结果与证据";tr.append(th);
+});
+function refresh(){
+  const counts=choices.map(()=>0), q=byId("q").value.trim().toLowerCase(), s=byId("status").value;
+  let hits=0, first="";
+  for(const r of rows){
+    counts[r.select.selectedIndex]++;
+    r.tr.hidden=(s!=="全部"&&s!==r.select.value)||!(r.words+" "+r.note.value.toLowerCase()).includes(q);
+    if(!r.tr.hidden){hits++;if(!first)first=r.id;}
+  }
+  byId("summary").textContent="匹配 "+hits+" / "+rows.length+"　·　"+choices.map((x,i)=>x+" "+counts[i]).join("　");
+  byId("first").hidden=!first;byId("first").href="#"+first;
+}
+let dirty=false;
+test.addEventListener("input",e=>{
+  if(["status","q"].includes(e.target.id)){refresh();return;}
+  if(e.target.id!=="file"){dirty=true;byId("message").textContent="记录尚未导出";}
+  if(e.target.tagName==="SELECT")refresh();
+});
+test.addEventListener("change",e=>{
+  if(e.target.matches("textarea,select"))refresh();
+});
+byId("save").onclick=()=>{
+  const data={version,build:byId("build").value,env:byId("env").value,
+    entries:rows.map(r=>({id:r.id,status:r.select.value,note:r.note.value}))};
+  if(!data.build.trim()||!data.env.trim()||data.entries.some(x=>x.status!=="未测"&&!x.note.trim())){
+    byId("message").textContent="请填入版本、环境，并给每条已判定的用例填写实测证据或原因。";return;
+  }
+  const link=document.createElement("a");
+  link.download="ICU-404-"+Date.now()+".json";
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  dirty=false;byId("message").textContent="已请求下载，请确认文件已保存。";
+};
+byId("pick").onclick=()=>byId("file").click();
+byId("file").onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    const data=JSON.parse(await file.text());
+    if(data.version!==version||typeof data.build!=="string"||typeof data.env!=="string"||
+       !Array.isArray(data.entries)||data.entries.length!==rows.length||
+       data.entries.some((x,i)=>x.id!==rows[i].id||!choices.includes(x.status)||typeof x.note!=="string"))throw Error();
+    if(dirty&&!confirm("替换当前未导出的记录？"))return;
+    byId("build").value=data.build;byId("env").value=data.env;
+    data.entries.forEach((x,i)=>{rows[i].select.value=x.status;rows[i].note.value=x.note;});
+    byId("q").value="";byId("status").selectedIndex=0;refresh();dirty=false;
+    byId("message").textContent="已导入同版记录。";
+  }catch{byId("message").textContent="导入失败，请选择本版手册导出的 JSON 文件。";}
+  finally{e.target.value="";}
+};
+window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=true;}});
+refresh();
+</script>
+</html>

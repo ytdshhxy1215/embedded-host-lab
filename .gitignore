@@ -17,3 +17,5 @@ __pycache__/
 .idea/
 .vscode/
 .DS_Store
+/ICU-404.html
+/ICU-404-*.json

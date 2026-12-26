@@ -1,8 +1,14 @@
 # 嵌入式上位机实训
 
-用 Python 和 PyQt6 做一台与模拟设备双向通信的桌面上位机。仓库记录课程项目的开发过程，方便验收与交流。当前是可运行的起步包基线，保留 A、B 两个方向，尚未选题或移植个人界面。
+用 Python 和 PyQt6 做一台与模拟设备双向通信的桌面上位机。仓库记录课程项目的开发过程，方便验收与交流。当前代码是可运行的起步包基线，窗口一次只能连接一个方向。下一阶段的 ICU-404 设计将 A 生理监测与 B 机器人仿真整合在同一窗口。双路联动和漫画尚未实现。
 
 [查看提交历史](https://github.com/ytdshhxy1215/embedded-host-lab/commits/main/) · [项目审计日志](AUDIT.md) · [审计检查](https://github.com/ytdshhxy1215/embedded-host-lab/actions/workflows/audit.yml)
+
+## 设计和验收
+
+[技术手册总览](docs/README.md) · [系统接口](docs/01-system.md) · [联动与分镜](docs/02-linkage.md) · [逐项验收](docs/03-acceptance.md)
+
+离线工作表的生成方法见技术手册。原版测试通过的范围和新版待测项目分开记录。
 
 ## 换一台电脑运行
 
@@ -21,7 +27,7 @@ docker compose up -d --build --wait
 
 桌面仅在本机发布，无密码，请勿暴露到公网。端口冲突时可设置 `LAB_PORT`，默认 6080。容器默认时区为 `Asia/Shanghai`，可用 `LAB_TZ` 覆盖。新机器从空库开始，Git 不同步历史数据。修改底座后重新执行启动命令即可重新构建。新增依赖或资源时同步维护 Dockerfile 和 .dockerignore，并在交付前重新验证。
 
-## 两个方向任选其一
+## 原版两个方向的功能范围
 
 | 方向 | 仿真器上报 | 个人界面需要完成 |
 | --- | --- | --- |
