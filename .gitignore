@@ -1,0 +1,19 @@
+# Local course material and hand-ins
+/*.pptx
+/学习通作业.txt
+/嵌入式上位机实训起步包12.23/**/*.md
+/嵌入式上位机实训起步包12.23/*.md
+*.zip
+*.mp4
+main_origin.py
+.env*
+*.db*
+*.sqlite*
+*.log
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.idea/
+.vscode/
+.DS_Store
