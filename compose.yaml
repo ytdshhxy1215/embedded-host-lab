@@ -6,7 +6,7 @@ services:
     environment:
       TZ: ${LAB_TZ:-Asia/Shanghai}
     ports:
-      - "127.0.0.1:${LAB_PORT:-6080}:6080"
+      - "${LAB_BIND:-0.0.0.0}:${LAB_PORT:-6080}:6080"
     volumes:
       - history:/data
     healthcheck:

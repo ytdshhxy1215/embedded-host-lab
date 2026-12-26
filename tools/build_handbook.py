@@ -7,8 +7,8 @@ from markdown_it import MarkdownIt
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ["README", "01-system", "02-linkage", "03-acceptance"]
-SECTIONS = ["项目与交付", "系统与协议", "界面与演出", "逐项验收"]
+NAMES = ["README", "01-system", "02-linkage", "03-acceptance", "04-review"]
+SECTIONS = ["项目与交付", "系统与协议", "界面与演出", "逐项验收", "阶段评估"]
 DOCS = ROOT / "docs"
 
 

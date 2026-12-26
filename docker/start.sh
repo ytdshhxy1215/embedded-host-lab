@@ -26,7 +26,7 @@ done
 fluxbox >/tmp/fluxbox.log 2>&1 &
 python3 "$sims/sim_medical.py" &
 python3 "$sims/sim_robot.py" &
-x11vnc -display "$DISPLAY" -localhost -rfbport 5900 -forever -shared -nopw -quiet -noxdamage &
-websockify --web=/usr/share/novnc 6080 127.0.0.1:5900 &
+x11vnc -display "$DISPLAY" -localhost -rfbport 5900 -forever -shared -nopw -nosel -quiet -noxdamage &
+websockify --web=/usr/share/novnc 0.0.0.0:6080 127.0.0.1:5900 &
 python3 "$host/main.py" &
 wait -n
