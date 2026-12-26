@@ -3,7 +3,6 @@ set -eu
 kit=/lab/嵌入式上位机实训起步包12.23
 sims="$kit/02_下位机仿真器"
 host="$kit/03_上位机最小工程底座"
-export DISPLAY=:99
 export XDG_RUNTIME_DIR=/tmp/runtime-lab
 mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/.fluxbox"
 cp /etc/X11/fluxbox/init "$HOME/.fluxbox/init"
@@ -18,11 +17,23 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' TERM INT
 
-Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset &
+# Xvfb writes the chosen display number only once it is ready for clients.
+display_file="$XDG_RUNTIME_DIR/display"
+unset DISPLAY
+Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp -noreset 3>"$display_file" &
+xpid=$!
 for i in {1..100}; do
-    if [ -S /tmp/.X11-unix/X99 ]; then break; fi
+    if ! kill -0 "$xpid" 2>/dev/null; then
+        echo "Xvfb stopped during startup" >&2
+        exit 1
+    fi
+    if [[ -s "$display_file" ]] && read -r number < "$display_file"; then
+        export DISPLAY=":$number"
+        break
+    fi
     sleep 0.05
 done
+: "${DISPLAY:?Xvfb did not become ready in 5 seconds}"
 fluxbox >/tmp/fluxbox.log 2>&1 &
 python3 "$sims/sim_medical.py" &
 python3 "$sims/sim_robot.py" &

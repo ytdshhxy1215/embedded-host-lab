@@ -3,6 +3,10 @@ services:
   desktop:
     build: .
     init: true
+    restart: unless-stopped
+    tmpfs:
+      - /tmp:mode=1777
+      - /tmp/.X11-unix:mode=1777
     environment:
       TZ: ${LAB_TZ:-Asia/Shanghai}
     ports:

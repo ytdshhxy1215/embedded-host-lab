@@ -33,6 +33,12 @@ docker compose up -d --build --wait
 
 仅限本机时，在仓库根目录的本地 `.env` 文件写入 `LAB_BIND=127.0.0.1`，再执行上面的启动命令。也可指定单个可用的网卡 IPv4 地址。端口冲突时可设置 `LAB_PORT`，默认 6080。容器默认时区为 `Asia/Shanghai`，可用 `LAB_TZ` 覆盖。新机器从空库开始，Git 不同步历史数据。修改底座后重新执行启动命令即可重新构建。新增依赖或资源时同步维护 Dockerfile 和 .dockerignore，并在交付前重新验证。
 
+### 容器重启后恢复桌面
+
+桌面服务使用 `unless-stopped`。Docker 引擎重启后会重新启动先前运行的服务，手动停止的服务用 `docker compose up -d --wait` 恢复。虚拟屏幕的锁和套接字放在临时文件系统，每次重新启动时创建。SQLite 仍存放在独立的 `history` 卷。
+
+如果浏览器停在断开状态，先用 `docker compose ps` 确认显示 healthy，再刷新页面。只收到网页 HTTP 200 还不能证明桌面在线。若显示 unhealthy，运行 `docker compose logs --tail 80 desktop` 查看启动日志。旧版首次升级需要执行 `docker compose up -d --build --wait`。
+
 ## 两个仿真通道
 
 | 方向 | 仿真器上报 | 操作与反馈 |
