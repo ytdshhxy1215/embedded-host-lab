@@ -94,4 +94,4 @@ git push origin HEAD:verify
 git push origin HEAD:main
 ```
 
-保护范围是 Git 中的历史记录。本地工作副本仍是普通文件，仓库管理者也能变更规则。SQLite 保存模拟遥测，与项目审计日志分开。
+Git 的保护范围是提交历史。单人维护的 Windows 工作区还可以执行 `powershell -File tools/protect-audit.ps1` 启用本机 NTFS 保护，之后用上面的 Python 命令追加。脚本对当前账户禁止覆盖、删除与改名，在仓库根目录禁止通过父目录权限删除子项（不继承，普通文件仍按自身删除权限处理）。这可能阻止 Git 拉取或切换到会替换日志的版本，多人协作可另用普通克隆。文件权限不会随克隆传播，管理员能变更保护规则。SQLite 保存模拟遥测，与项目审计日志分开。
