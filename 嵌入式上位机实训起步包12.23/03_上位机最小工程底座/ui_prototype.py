@@ -387,6 +387,12 @@ class WardIllustration(W.QWidget):
         swing = smooth((t-6.5)/1.2)
         x2, y2 = 323+6*reach + 83*swing, 88+12*reach-50*lift
         x1, y1 = 358-18*reach+33*swing,41+12*reach-18*lift
+        j1,j2,j3 = getattr(self, "feedback", (0,0,0))
+        blend = 1-reach
+        x1 += blend*j1*.07
+        y1 += blend*j2*.1
+        x2 += blend*(j1*.13+j2*.16)
+        y2 += blend*j2*.14
         line("142d41",7,(423,40),(408,86,369,43,x1,y1),(328,61,332,100,x2,y2))
         for a,b in (((418,51),(x1,y1)),((x1,y1),(x2,y2))):
             for c,thick in (("142f44",24),("7597ab",20),("bdd3dd",14)):
@@ -398,13 +404,14 @@ class WardIllustration(W.QWidget):
             dot(x,y,r*.4,"486b80","61d9d8",2)
         p.save()
         p.translate(x2,y2)
-        p.rotate(27*(1-reach)-32*swing)
+        p.rotate((27+j3*.4)*(1-reach)-32*swing)
         rect(-8,10,16,10,"16394b")
         rect(-14,17,28,17,"b7cdd6",5)
         rect(-12,30,24,7,"1e4053",2)
         rect(-9,34,18,3,"6effed",1)
         for i in (-1,1):
-            line("87b2c4",4,(i*10,37),(i*13,44),(i*9,50))
+            gap = 4 if getattr(self,"gripped",False) and t<3 else 13
+            line("87b2c4",4,(i*10,37),(i*gap,44),(i*(gap-4),50))
         p.restore()
         # Infusion stand
         for x in (204,573):
@@ -749,6 +756,17 @@ class ArmDrawing(W.QWidget):
             write(p,point.x()-11,point.y()+18*scale+17,"J"+str(i+1),14,INK,NUM,True)
 
 
+class AngleInput(W.QSpinBox):
+    rejected = C.pyqtSignal()
+
+    def validate(self, text, position):
+        result = super().validate(text, position)
+        raw = text.strip().rstrip("°")
+        if result[0] == G.QValidator.State.Invalid and raw.lstrip("-+").isdigit():
+            self.rejected.emit()
+        return result
+
+
 class MainWindow(W.QMainWindow):
     """所有按钮只切换本地样例。时钟、读数和历史记录均为固定示例。"""
 
@@ -912,7 +930,8 @@ class MainWindow(W.QMainWindow):
             self.actual[i].setMinimumWidth(72)
             grid.addWidget(self.actual[i], i+1,1, Qt.AlignmentFlag.AlignCenter)
             slider = W.QSlider(Qt.Orientation.Horizontal)
-            angle = W.QSpinBox()
+            angle = AngleInput()
+            angle.rejected.connect(lambda i=i, limit=limit: self.invalid_angle(i, limit))
             angle.setSuffix("°")
             angle.setFixedWidth(83)
             for control in (slider,angle):
@@ -1077,6 +1096,9 @@ class MainWindow(W.QMainWindow):
     def change_alarm(self, alarm):
         self.alarm.setText("恢复正常" if alarm else "超限预览")
         self.record("监护", "心率偏高，血氧偏低" if alarm else "已恢复正常样例")
+
+    def invalid_angle(self, index, limit):
+        self.robot_note.setText(f"J{index+1} 越界，范围为 ±{limit}°，请重新输入。")
 
     def apply_pose(self):
         if self.locked or not self.connected[1]:

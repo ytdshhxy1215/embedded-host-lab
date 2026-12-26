@@ -1,5 +1,6 @@
 """ICU-404 本机双路通信。只有主线程的手动操作入口 Streams.send 可提交命令。"""
 
+import codecs
 import json
 import math
 import socket
@@ -50,6 +51,8 @@ def _unique(pairs):
 
 def _parse(line, topic):
     data = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+    if isinstance(data, dict) and "checksum" not in data:
+        raise ValueError("缺少校验")
     if (not isinstance(data, dict) or type(data.get("checksum")) is not int
             or not verify_checksum(data)):
         raise ValueError("校验失败")
@@ -68,7 +71,11 @@ def _parse(line, topic):
                  and isinstance(forces, list) and len(forces) == 3
                  and all(_number(f) and f >= 0 for f in forces))
     if not valid:
-        raise ValueError("字段异常")
+        missing = ({"hr","spo2","temp","ecg"} if topic == "medical" else
+                   {*_AXES,"gripper","estop","imu_pitch","imu_roll","force_sensors"}) - data.keys()
+        if missing:
+            raise ValueError(f"缺少字段 {sorted(missing)}")
+        raise ValueError("字段异常（检查类型、范围和数组长度）")
     return data
 
 
@@ -93,16 +100,16 @@ class _Session:
             return self.gate == "locked"
         return command != "move_joints" or self.gate == "open"
 
-    def feedback(self, data, stamp):
+    def feedback(self, data, stamp, clear):
         with self.lock:
             self.last = stamp
             if self.topic != "robot":
                 return
             if data["estop"]:
-                if self.gate != "homing":
+                if self.gate not in ("homing", "pending"):
                     self.gate = "locked"
-                if self._cmd_queue and self._cmd_queue[0]["cmd"] == "move_joints":
-                    self._cmd_queue.clear()
+                if self._cmd_queue and self._cmd_queue[0][1]["cmd"] == "move_joints":
+                    clear(self)
             elif (self.gate == "homing" and not data["gripper"]
                   and all(abs(data[k]) <= 0.1 for k in _AXES)):
                 self.gate = "open"
@@ -113,38 +120,60 @@ class _Worker(QObject):
     ended = pyqtSignal(object, str)
     warning = pyqtSignal(object, str)
 
+    result = pyqtSignal(str, str, str, object, str)
+
+    def _clear(self, session, outcome="cleared"):
+        while session._cmd_queue:
+            cid, cmd = session._cmd_queue.popleft()
+            self.result.emit(session.session_id, cid, outcome, time.monotonic_ns(), cmd["cmd"])
+
     @pyqtSlot(object)
     def stop(self, session):
         session.cancel.set()
         with session.lock:
-            session._cmd_queue.clear()
+            self._clear(session)
 
     @pyqtSlot(object, object, object)
     def enqueue(self, session, cmd, result):
-        # DirectConnection 在调用者线程执行。只访问锁保护的会话，不碰 socket。
         with session.lock:
             if not session.fresh() or not session.allowed(cmd["cmd"]):
                 return
-            if cmd["cmd"] == "estop":
+            emergency = cmd["cmd"] == "estop"
+            if emergency:
                 session.gate = "pending"
-            elif session._cmd_queue and session._cmd_queue[0]["cmd"] == "estop":
+            elif session._cmd_queue and session._cmd_queue[0][1]["cmd"] == "estop":
                 return
-            # 同一路只保留最后一次调频或目标，急停覆盖所有待发操作。
-            session._cmd_queue.append(cmd.copy())
-            result.append(True)
+            self._clear(session, "cleared" if emergency else "replaced")
+            cid = uuid4().hex
+            session._cmd_queue.append((cid, cmd.copy()))
+            result.append(cid)
 
-    @staticmethod
-    def _write(sock, session):
+    def _write(self, sock, session):
         with session.lock:
-            if not session._cmd_queue or not session.fresh():
+            if not session._cmd_queue:
                 return
-            cmd = session._cmd_queue.popleft()
-            if not session.allowed(cmd["cmd"]):
+            cid, cmd = session._cmd_queue[0]
+            kind = cmd["cmd"]
+            if not session.fresh() or not session.allowed(kind):
+                self._clear(session)
                 return
-            if cmd["cmd"] == "reset":
+            session._cmd_queue.popleft()
+            if kind == "reset":
                 session.gate = "homing"
-        if not session.cancel.is_set():
-            sock.sendall((json.dumps(cmd, ensure_ascii=False) + "\n").encode("utf-8"))
+        try:
+            payload = (json.dumps(cmd, ensure_ascii=False) + "\n").encode("utf-8")
+            if session.cancel.is_set():
+                self.result.emit(session.session_id, cid, "cleared", time.monotonic_ns(), kind)
+                return
+            sock.sendall(payload)
+            sent = time.monotonic_ns()
+        except OSError as exc:
+            self.result.emit(session.session_id, cid, "failed", time.monotonic_ns(), str(exc))
+            raise
+        if kind == "estop":
+            with session.lock:
+                session.gate = "waiting"
+        self.result.emit(session.session_id, cid, "sent", sent, kind)
 
     @pyqtSlot(object)
     def run(self, session):
@@ -162,14 +191,16 @@ class _Worker(QObject):
         finally:
             with session.lock:
                 session.finished = True
-                session._cmd_queue.clear()
+                self._clear(session)
             self.ended.emit(session, reason)
 
     def _receive(self, sock, session):
         topic = session.topic
         buffer = bytearray()
+        decoder = codecs.getincrementaldecoder("utf-8")()
         seq = 0
-        warned = 0.0
+        warned = {}
+        mismatches = 0
         last = time.monotonic()
         while not session.cancel.is_set():
             if time.monotonic() - last > _TIMEOUT[topic]:
@@ -184,6 +215,11 @@ class _Worker(QObject):
                 raise ValueError("仿真器已断开")
             if stamp - last > _TIMEOUT[topic]:
                 raise ValueError("数据过期，请重新连接")
+            # 完整行由 _parse 严格解码。尾段也必须即时检测非法字节，
+            # 只允许块尾暂缺一个多字节字符的后续字节。
+            tail = chunk.rsplit(b"\n", 1)[-1]
+            if tail != chunk:
+                decoder.reset()
             buffer.extend(chunk)
             while b"\n" in buffer and not session.cancel.is_set():
                 cut = buffer.index(b"\n")
@@ -198,16 +234,27 @@ class _Worker(QObject):
                     if data["seq"] <= seq:
                         raise ValueError("重复或倒序")
                 except (ValueError, OverflowError, RecursionError) as exc:
-                    if stamp - warned >= 1:
+                    if isinstance(exc, UnicodeDecodeError):
+                        raise ValueError("UTF-8 非法字节") from exc
+                    if str(exc) == "数据来源不符":
+                        mismatches += 1
+                        if mismatches >= 3:
+                            raise ValueError("持续串台，请检查服务")
+                    key = str(exc) if type(exc) is ValueError else type(exc).__name__
+                    if stamp - warned.get(key, -1) >= 1:
                         self.warning.emit(session, f"已丢弃无效帧：{exc}")
-                        warned = stamp
+                        warned[key] = stamp
                     continue
-                if seq and data["seq"] > seq + 1 and stamp - warned >= 1:
+                mismatches = 0
+                if seq and data["seq"] > seq + 1:
                     self.warning.emit(session, f"帧号跳变：{seq} → {data['seq']}")
-                    warned = stamp
                 last, seq = stamp, data["seq"]
-                session.feedback(data, stamp)
+                session.feedback(data, stamp, self._clear)
                 self.frame.emit(session, data, stamp)
+            try:
+                decoder.decode(tail)
+            except UnicodeDecodeError as exc:
+                raise ValueError("UTF-8 非法字节") from exc
             if len(buffer) > _MAX_LINE:
                 raise ValueError("报文过长")
 
@@ -232,10 +279,12 @@ class _Channel(QObject):
         self.worker.frame.connect(parent._frame, Qt.ConnectionType.QueuedConnection)
         self.worker.ended.connect(parent._ended, Qt.ConnectionType.QueuedConnection)
         self.worker.warning.connect(parent._warning, Qt.ConnectionType.QueuedConnection)
+        self.worker.result.connect(parent.command_result, Qt.ConnectionType.QueuedConnection)
         self.net_thread.start()
 
 
 class Streams(QObject):
+    command_result = pyqtSignal(str, str, str, object, str)
     packet = pyqtSignal(str, object)
     status = pyqtSignal(str, str, str)
     fault = pyqtSignal(str, str)
@@ -245,7 +294,13 @@ class Streams(QObject):
         self._closed = False
         self._channels = {topic: _Channel(self) for topic in _PORT}
 
-    def start(self, topic):
+    def session_id(self, topic):
+        current = self._channels[topic].current
+        return current.session_id if current else None
+
+    def start(self, topic, host="127.0.0.1", port=None):
+        if host != "127.0.0.1" or (port is not None and port != _PORT.get(topic)):
+            return
         ch = self._channels.get(topic)
         if self._closed or not ch or ch.current:
             return
@@ -265,6 +320,9 @@ class Streams(QObject):
 
     def send(self, topic, cmd):
         """True 只表示进入本会话待发队列；协议没有 ACK。"""
+        return bool(self.submit(topic, cmd))
+
+    def submit(self, topic, cmd):
         ch = self._channels.get(topic)
         if self._closed or not ch or not ch.streaming:
             return False
@@ -275,7 +333,7 @@ class Streams(QObject):
             return False
         accepted = []
         ch.submit.emit(ch.current, cmd, accepted)
-        return bool(accepted)
+        return accepted[0] if accepted else False
 
     def last_received(self, topic) -> float:
         """主线程已交付的最近帧的单调接收时间（秒）；新连接首帧前为零。"""

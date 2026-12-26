@@ -1,6 +1,11 @@
 """ICU-404 · 课程双仿真器。动画只改变本地画面，B 通道只接受手动命令。"""
 import json
-import sqlite3
+from uuid import uuid4
+import numpy as np
+import pyqtgraph as pg
+from history import show_history
+from robot_control import RobotControl
+from sound_fx import SoundFX
 import sys
 import time
 from collections import deque
@@ -10,7 +15,10 @@ from PyQt6 import QtCore as C, QtGui as G, QtWidgets as W
 from PyQt6.QtCore import Qt
 
 from db_manager import DatabaseManager
-from fall import FallView
+try:
+    from fall import FallView
+except ImportError:
+    FallView = None
 from monitor import Monitor
 from streams import Streams
 from ui_prototype import (
@@ -25,8 +33,46 @@ class LiveTrace(Trace):
     """100 个真实上行样本。仿真器没有脉搏波，因此第二行展示实际血氧趋势。"""
     def __init__(self, channel):
         super().__init__(channel)
+        self.plot = pg.PlotWidget(background="#040a10")
+        self.plot.setMouseEnabled(x=False, y=False)
+        self.plot.setMenuEnabled(False)
+        self.plot.hideButtons()
+        self.plot.hideAxis("bottom")
+        self.plot.showGrid(x=True, y=True, alpha=.22)
+        self.plot.getAxis("left").setWidth(36)
+        self.plot.getAxis("left").setTextPen(SUB)
+        self.plot.setYRange(*((-.4,1.2),(87,100),(36,38.5))[channel],padding=0)
+        self.curve = self.plot.plot(pen=pg.mkPen((GREEN,CYAN,GOLD)[channel],width=1.7))
+        self.layout_plot = W.QVBoxLayout(self)
+        self.layout_plot.addWidget(self.plot)
+        self.plot.hide()
+        self.last_point = None
         self.series = ()
         self.online = False
+
+    def resizeEvent(self, event):
+        self.layout_plot.setContentsMargins(10, 29, max(232,min(350,int(self.width()*.26)))+18, 21)
+        super().resizeEvent(event)
+
+    def redraw(self, samples, online):
+        self.series = samples
+        self.online = online
+        mark = samples[-1][0] if samples and online else None
+        if mark == self.last_point:
+            return
+        self.last_point = mark
+        self.plot.setVisible(bool(online))
+        if samples and online:
+            key = ("ecg","spo2","temp")[self.channel]
+            x = np.array([t-mark for t,_ in samples])
+            y = np.array([f[key] for _,f in samples],dtype=float)
+            ids = [f["seq"] for _,f in samples]
+            connected = np.r_[np.diff(ids)==1,False].astype(np.int32)
+            self.curve.setData(x,y,connect=connected)
+            self.plot.setXRange(min(-.01,x[0]),0,padding=0)
+        else:
+            self.curve.setData([],[])
+        self.update()
 
     def paintEvent(self, event):
         p = G.QPainter(self)
@@ -51,28 +97,6 @@ class LiveTrace(Trace):
             return
         span = self.series[-1][0] - self.series[0][0]
         write(p,x1-158,21,f"{len(self.series)} 点   /   {span:.1f} s",13,SUB)
-        for x in range(x1,x0,-16):
-            p.fillRect(x,y0,1,y1-y0,G.QColor("#17303b" if (x1-x)%80==0 else "#0c1d28"))
-        for y in range(y1,y0,-16):
-            p.fillRect(x0,y,x1-x0,1,G.QColor("#132631"))
-        lo,hi = ((-.4,1.2),(87,100),(36,38.5))[i]
-        for ypos,v in ((y0+9,hi),(y1,lo)):
-            write(p,x0,ypos,str(v),11,SUB,NUM)
-        path = G.QPainterPath()
-        prev = None
-        p.setRenderHint(G.QPainter.RenderHint.Antialiasing)
-        for stamp,packet in self.series:
-            x = x1-(x1-x0-30)*(self.series[-1][0]-stamp)/max(span,.001)
-            y = y1-(y1-y0)*max(0,min(1,(packet[key]-lo)/(hi-lo)))
-            if prev is None or packet["seq"] != prev+1:
-                path.moveTo(x,y)
-            else:
-                path.lineTo(x,y)
-            prev = packet["seq"]
-        p.setPen(G.QPen(G.QColor(tint),1.9))
-        p.drawPath(path)
-        p.setBrush(G.QColor(tint))
-        p.drawEllipse(C.QPointF(x,y),2.5,2.5)
         write(p,x0,h-5,f"−{span:.1f} s",12,SUB,NUM)
         write(p,x1-38,h-5,"现在",12,SUB)
         value = str(data[("hr","spo2","temp")[i]])
@@ -99,6 +123,8 @@ class MainWindow(Prototype):
         self.started = self.candidate = None
         self.estop_pending = self.homing = False
         self.last_repaint = 0
+        self.scene_id = None
+        self.rejected_angles = set()
         self.exiting = False
         super().__init__()
         self.connected = [False,False]
@@ -120,19 +146,63 @@ class MainWindow(Prototype):
         self.caption.setText("等待两路仿真器…")
         self.db = DatabaseManager(str(DB_PATH))
         self.streams = Streams(self)
+        self.fx = SoundFX(self)
+        if not self.fx.available:
+            self.mute.setText("仅视觉提示")
+            self.mute.setEnabled(False)
+        self.control = RobotControl(self.streams)
+        self.control.notice.connect(self.command_notice)
+        self.streams.command_result.connect(self.command_result)
+        self.db.error.connect(self.storage_error)
+        for i,(_,angle) in enumerate(self.targets):
+            angle.valueChanged.connect(lambda _,i=i:self.rejected_angles.discard(i))
+            angle.editingFinished.connect(lambda i=i:self.check_angle(i))
         self.streams.packet.connect(self.on_packet)
         self.streams.status.connect(self.on_status)
         self.streams.fault.connect(self.on_fault)
         self.timer = C.QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(16)
+        self.timer.start(16 if sys.platform == "win32" else 32)
         for topic in TOPICS:
             self.streams.start(topic)
         self.refresh()
 
     def create_outdoor(self):
-        return FallView()
+        try:
+            if FallView is None:
+                raise OSError("缺少 fall.py 或图形依赖")
+            self.art_ready = True
+            return FallView()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.art_ready = False
+            self.art_error = str(exc)
+            return W.QWidget()
+
+    def invalid_angle(self, index, limit):
+        self.rejected_angles.add(index)
+        super().invalid_angle(index, limit)
+
+    def check_angle(self,index):
+        if index in self.rejected_angles:
+            self.robot_note.setText(f"J{index+1} 超出允许范围，重新编辑目标后再应用。")
+
+    def storage_error(self, message):
+        self.record("存储", message)
+        self.mode.setText("存储异常")
+        self.mode.setToolTip(message)
+
+    def command_result(self,sid,cid,state,ns,detail):
+        if not self.exiting:
+            topic = next((k for k,v in self.db.sessions.items() if v==sid),None)
+            self.db.event("command_"+state,topic=topic,session_id=sid,mono_ns=ns,
+                          payload={"command_id":cid,"detail":detail})
+
+    def command_notice(self, message):
+        self.robot_note.setText(message.rsplit(" ",1)[0] if len(message.split()[-1])==32 else message)
+        self.robot_note.setToolTip(message)
+        self.record("控制",message[:30])
+        self.db.event("robot_feedback","robot",payload={"message":message})
 
     def navigate(self, index):
         if self.started is not None and index != 2:
@@ -154,17 +224,23 @@ class MainWindow(Prototype):
     def on_status(self, topic, state, reason):
         i = TOPICS.index(topic)
         self.states[i] = state
+        if state == "connecting":
+            self.db.start_session(topic,session_id=self.streams.session_id(topic))
+        self.db.event("link_"+state,topic,payload={"message":reason})
         if topic == "medical" and state == "connecting":
             self.rate.setValue(10)
         if state != "streaming":
             self.connected[i] = False
             self.frames.pop(topic,None)
-            self.cancel_arm()
+            self.cancel_arm(reason=topic+"_"+state)
             if i == 0:
                 self.series.clear()
-                self.detector.interrupt()
+                for kind in self.detector.interrupt():
+                    self.db.event(kind,topic)
             else:
                 self.homing = self.estop_pending = False
+        if state in ("disconnected","error"):
+            self.db.end_session(topic, reason)
         self.record(topic, ("监护仪" if not i else "机械臂") + "  ·  " + reason)
         self.refresh()
 
@@ -181,37 +257,36 @@ class MainWindow(Prototype):
             self.ward.ecg_points = [row["ecg"] for _,row in self.series]
             summary = f"心率 {data['hr']} bpm    血氧 {data['spo2']}%    体温 {data['temp']}℃"
             for event in self.detector.feed(data,stamp):
+                if not event.startswith("trigger_"):
+                    self.db.event(event,topic,seq,payload=data,mono_ns=round(stamp*1e9))
                 if event == "alarm_open":
                     self.record("报警",summary)
                     if not self.mute.isChecked():
-                        W.QApplication.beep()
+                        self.fx.play("alarm")
                 elif event == "alarm_close":
                     self.record("监护","已恢复正常范围")
                 elif event.startswith("trigger_"):
                     # 延后一批确认，允许同批停止、取消或手动命令撤销候选。
-                    self.candidate = (time.monotonic()+.010,event)
+                    self.candidate = (time.monotonic()+.010,event,self.snapshot())
         else:
             self.current = [data[k] for k in ("j1","j2","j3")]
             self.closed = bool(data["gripper"])
-            if data["estop"]:
-                if not self.locked:
-                    self.cancel_arm()
-                self.locked = True
-                self.estop_pending = False
-            elif first:
-                self.locked = False
+            if data["estop"] and not self.locked:
+                self.cancel_arm(reason="estop_feedback")
+            self.locked = self.control.locked
+            self.homing = self.control.homing
+            self.estop_pending = self.locked and self.control.pending and not self.homing
+            if first:
                 self.grip.setCurrentIndex(int(self.closed))
                 for value,(_,angle) in zip(self.current,self.targets):
                     angle.setValue(round(value))
-            elif self.homing and not self.closed and max(map(abs,self.current)) <= .1:
-                self.homing = self.locked = False
-                self.record("控制","复位已确认")
+            self.reset.setEnabled(self.control.stopped and not self.control.pending)
+            if self.can_play() and self.started is None:
+                self.enable.setEnabled(self.detector.armed or self.detector.normal_for >= 1)
             summary = f"关节 {self.current}°    夹爪 {int(self.closed)}    急停 {data['estop']}"
         if seq % 10 == 0:
-            try:
-                self.db.insert_record(topic,seq,summary,json.dumps(data,ensure_ascii=False))
-            except sqlite3.Error as exc:
-                self.record("存储",f"本次未写入：{exc}")
+            self.db.insert_record(topic,seq,summary,json.dumps(data,ensure_ascii=False),
+                                  mono_ns=round(stamp*1e9))
         if first:
             self.refresh()
 
@@ -228,29 +303,34 @@ class MainWindow(Prototype):
             self.record("监护",f"调频请求已入队  ·  {hz} Hz")
 
     def change_mute(self, muted):
+        self.fx.set_muted(muted)
         self.mute.setText("已静音" if muted else "静音")
 
     def apply_pose(self):
-        if self.locked or self.started is not None:
+        if self.rejected_angles:
+            self.check_angle(min(self.rejected_angles))
             return
-        self.cancel_arm()
+        if self.locked or self.started is not None or self.control.pending:
+            return
+        self.cancel_arm(reason="manual_command")
         cmd = dict(cmd="move_joints",gripper=self.grip.currentIndex())
         cmd.update({f"j{i+1}":angle.value() for i,(_,angle) in enumerate(self.targets)})
-        ok = self.streams.send("robot",cmd)
+        ok = self.control.send(cmd)
+        self.refresh()
         self.robot_note.setText("目标已入队，请核对左侧反馈。" if ok else "未发送，请检查连接。")
         self.record("控制",self.robot_note.text())
 
     def estop(self):
-        self.cancel_arm()
+        self.cancel_arm(reason="estop")
         self.locked = True
         self.homing = False
-        self.estop_pending = self.streams.send("robot",{"cmd":"estop"})
+        self.estop_pending = self.control.send({"cmd":"estop"})
         self.record("急停","已请求急停，等待反馈" if self.estop_pending else "本地已停止，设备未确认")
         self.refresh()
 
     def reset_robot(self):
         if self.frames.get("robot",{}).get("estop") and not self.homing:
-            self.homing = self.streams.send("robot",{"cmd":"reset"})
+            self.homing = self.control.send({"cmd":"reset"})
             if self.homing:
                 self.grip.setCurrentIndex(0)
                 for _,angle in self.targets:
@@ -261,45 +341,74 @@ class MainWindow(Prototype):
     # 以下场景逻辑只读取反馈，不向任何端口发送命令。
     def toggle_arm(self, enabled):
         if enabled and self.can_play() and self.detector.arm():
+            self.db.event("armed","medical",payload=self.detector.evidence())
             self.record("演出","联动已启用，等待 3 秒连续异常或 60 秒内 3 次异常")
         else:
             self.cancel_arm()
         self.refresh()
 
     def can_play(self):
-        return all(self.connected) and not self.locked and not self.exiting
+        return (all(self.connected) and self.art_ready and not self.control.pending
+                and not self.locked and not self.exiting)
 
     def begin_manual(self, offset=0.0):
         if self.can_play():
             self.start_show(float(offset),"手动预览")
 
+    def snapshot(self):
+        info = self.detector.evidence()
+        now = time.monotonic()
+        for topic in TOPICS:
+            t = self.streams.last_received(topic)
+            info[topic+"_rx_ns"] = round(t*1e9)
+            info[topic] = dict(self.frames.get(topic,{}),session_id=self.db.sessions.get(topic),
+                               age_ms=round((now-t)*1000,2))
+        return info
+
     def start_show(self,offset,reason):
+        data = self.candidate[2] if self.candidate else self.snapshot()
+        data["reasons"] = [self.candidate[1].removeprefix("trigger_") if self.candidate else "manual"]
+        data["offset"] = offset
+        self.scene_id = uuid4().hex
+        self.db.event("scene_start","medical",data["medical"].get("seq"),self.scene_id,data)
         self.candidate = None
         self.detector.disarm()
         self.enable.setChecked(False)
         self.navigate(2)
         self.record("演出",reason)
         self.started = time.monotonic()-offset
+        self.sound_position = offset-.01
         self.refresh()
         self.draw_scene(time.monotonic())
 
-    def cancel_arm(self):
+    def cancel_arm(self, checked=False, *, reason="cancel"):
+        if self.detector.armed or self.candidate:
+            self.db.event("disarmed",payload={"reason":reason})
         self.candidate = None
         self.detector.disarm()
         self.enable.setChecked(False)
         if self.started is not None:
-            self.started = None
+            self.db.event("scene_finish" if reason=="finish" else "scene_abort",
+                          scene_id=self.scene_id,payload={"reason":reason,
+                          "elapsed":time.monotonic()-self.started})
+            self.fx.stop()
+            self.started = self.scene_id = None
             self.story.setCurrentIndex(0)
             self.ward.seconds = None
             self.ward.update()
-            self.record("演出","演出已停止，已返回病房")
+            if reason!="finish":
+                self.record("演出","演出已停止，已返回病房")
 
     def draw_scene(self,now):
         t = now-self.started
         if t >= 18:
-            self.cancel_arm()
+            self.cancel_arm(reason="finish")
             self.record("演出","演出完成  ·  已返回病房")
             return
+        for when,name in ((3,"motor"),(9,"wind"),(16.5,"pad")):
+            if self.sound_position < when <= t:
+                self.fx.play(name)
+        self.sound_position = t
         if t < 9:
             self.story.setCurrentIndex(0)
             self.ward.seconds = t
@@ -314,6 +423,7 @@ class MainWindow(Prototype):
 
     def tick(self):
         now = time.monotonic()
+        self.control.poll(now)
         for topic,age in zip(TOPICS,(2.5,1.0)):
             if topic in self.frames and now-self.streams.last_received(topic)>age:
                 self.streams.stop(topic)
@@ -325,6 +435,14 @@ class MainWindow(Prototype):
                 self.cancel_arm()
         if self.started is not None:
             self.draw_scene(max(now,self.started))
+        if self.connected[1]:
+            angles = tuple(self.current) if self.locked else self.control.angles(now)
+            self.arm.actual = angles or tuple(self.current)
+            if self.started is None:
+                self.ward.feedback = self.arm.actual
+                self.ward.gripped = self.closed
+            if self.arm.isVisible():
+                self.arm.update()
         if now-self.last_repaint > .045:
             self.last_repaint = now
             self.refresh()
@@ -352,9 +470,7 @@ class MainWindow(Prototype):
             self.ward.ecg_points = []
         self.ward.update()
         for widget in self.channels:
-            widget.online = a
-            widget.series = self.series
-            widget.update()
+            widget.redraw(self.series,a)
         alerts = []
         if self.locked:
             alerts.append("归零中" if self.homing else "急停待确认" if self.estop_pending else
@@ -373,7 +489,7 @@ class MainWindow(Prototype):
         if self.banner.styleSheet()!=css:
             self.banner.setStyleSheet(css)
         robot = self.frames.get("robot",{})
-        editable = b and not self.locked and not playing
+        editable = b and not self.locked and not playing and not self.control.pending
         self.state.setText("○  无数据" if not b else "●  归零中" if self.homing else
                            "●  锁定" if self.locked else "●  已连接")
         for i,(slider,angle) in enumerate(self.targets):
@@ -381,7 +497,9 @@ class MainWindow(Prototype):
             slider.setEnabled(editable)
             angle.setEnabled(editable)
         self.arm.setEnabled(b)
-        self.arm.actual = tuple(self.current)
+        if not b:
+            self.ward.feedback = (0,0,0)
+            self.ward.gripped = False
         self.arm.closed,self.arm.locked = self.closed,self.locked
         self.arm.update()
         self.apply.setEnabled(editable)
@@ -396,7 +514,7 @@ class MainWindow(Prototype):
             label_.setText(f"{reading:.2f} N" if b else "—")
         self.stop.setEnabled(not self.locked or self.homing)
         self.stop.setText(" 紧急停止   E-STOP" if self.stop.isEnabled() else " 急停锁定")
-        self.reset.setEnabled(bool(robot.get("estop")) and not self.homing)
+        self.reset.setEnabled(bool(robot.get("estop")) and not self.control.pending)
         self.play.setEnabled(self.can_play() and not playing)
         self.skip.setEnabled(self.play.isEnabled())
         armed = self.detector.armed
@@ -404,6 +522,8 @@ class MainWindow(Prototype):
         self.enable.setText("关闭联动" if armed else "启用联动")
         self.cancel.setEnabled(playing or armed or bool(self.candidate))
         self.instruction.setText("漫画模拟  ·  点击取消返回病房" if playing else "点击仪表或机械臂进入详情")
+        if not self.art_ready:
+            self.instruction.setText("演出资源不可用："+self.art_error[:22])
         self.arm_state.setText("演出中" if playing else "联动已启用" if armed else "联动未启用")
         self.episodes.setText(f"{self.detector.count} / 3")
         self.duration.setText(f"{self.detector.duration:.1f} / 3.0 s")
@@ -431,40 +551,17 @@ class MainWindow(Prototype):
         dialog.show()
 
     def show_history(self):
-        dialog = W.QDialog(self)
-        dialog.setWindowTitle("历史查询  ·  本机 SQLite")
-        dialog.resize(850,460)
-        layout = W.QVBoxLayout(dialog)
-        tabs = W.QTabWidget()
-        layout.addWidget(tabs)
-        try:
-            rows = self.db.fetch_recent(10)
-        except sqlite3.Error as exc:
-            self.record("存储",str(exc))
-            rows = []
-        for title,headers,records in [
-                ("最近 10 条采样",["时间","来源","帧号","摘要"],[r[1:] for r in rows]),
-                ("本次运行事件",["时间","来源","消息"],self.samples)]:
-            table = W.QTableWidget(len(records),len(headers))
-            table.setHorizontalHeaderLabels(headers)
-            table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
-            table.verticalHeader().hide()
-            table.setShowGrid(False)
-            for i,values in enumerate(records):
-                for j,value in enumerate(values):
-                    table.setItem(i,j,W.QTableWidgetItem(str(value)))
-            table.resizeColumnsToContents()
-            table.horizontalHeader().setStretchLastSection(True)
-            tabs.addTab(table,title if records else title+"（空）")
-        layout.addWidget(btn("关闭",dialog.close))
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.show()
+        return show_history(self,self.db)
 
     def closeEvent(self,event):
         self.exiting = True
         self.timer.stop()
-        self.cancel_arm()
+        self.cancel_arm(reason="window_close")
+        self.fx.close()
         if self.streams.shutdown():
+            missed = self.db.close()
+            if missed:
+                W.QMessageBox.warning(self,"保存不完整",f"有 {missed} 条记录未能写入，请检查磁盘与数据库。")
             event.accept()
         else:
             event.ignore()

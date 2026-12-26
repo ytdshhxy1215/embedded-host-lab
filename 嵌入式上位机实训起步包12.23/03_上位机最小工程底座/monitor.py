@@ -37,6 +37,14 @@ class Monitor:
     def normal_for(self) -> float:
         return 0.0 if self._normal_since is None else (self._now - self._normal_since) / NS
 
+    def evidence(self):
+        return dict(duration_ms=self.duration*1000, episode_count=self.count,
+                    bad_since_ns=self._bad_since, episode_starts_ns=list(self._starts),
+                    medical_rx_ns=self._now, rule=dict(hr_gt=HR_LIMIT,spo2_lt=SPO2_LIMIT,
+                    duration_ms=HOLD_NS//1000000, recovery_ms=RECOVERY_NS//1000000,
+                    count=COUNT_LIMIT, window_ms=WINDOW_NS//1000000,
+                    stale_a_ms=2500, stale_b_ms=1000))
+
     def arm(self) -> bool:
         """外层另查新鲜度、急停和演出状态。重复启用不能清空本轮。"""
         if self.armed or self._normal_since is None or self._now - self._normal_since < RECOVERY_NS:
